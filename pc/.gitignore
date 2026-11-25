@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+logs/
+*.csv
+*.asc
+!requirements.txt

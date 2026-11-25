@@ -1,0 +1,32 @@
+# 编译产物
+build/
+build-out/
+.build-cache/
+Final-Build/
+build_variants/
+_build/
+_work/
+_out/
+*.bin
+*.elf
+*.map
+*.hex
+firmware/last-build.txt
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+pc/logs/
+*.csv
+*.asc
+
+# 临时
+_*.json
+_*.xml
+_*.py
+*.log
+
+# 系统
+.DS_Store
+Thumbs.db
