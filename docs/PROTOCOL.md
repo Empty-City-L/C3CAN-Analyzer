@@ -60,6 +60,7 @@
 | `!MODE` | `<bus>,<normal|listen|loopback|oneshot>` | 工作模式 |
 | `!FILTER` | `<bus>,<id>,<mask>` | 硬件验收滤波器（0 = 全通过） |
 | `!BUS` | `<bus>,on\|off` | 启用/隔离某一路（隔离后不采集也不发送） |
+| `!LED` | `[,off\|status\|heartbeat]` | 板载 WS2812 状态灯：关闭 / 状态色 / 纯心跳 |
 | `!CYCLIC` | `add|del|clr|on|off|list` … | 周期发送表 |
 | `!GW` | `<from>,<to>,<idlist|*>` | 网关转发规则 |
 | `!SIM` | `<profile>` | 车辆模拟：`off|t2can|p4can` |

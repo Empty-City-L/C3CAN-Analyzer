@@ -478,7 +478,7 @@ public:
 
   // 逐步 SPI / 模式切换自检：把每一步的寄存器变化原样打出来
   void spiSelfTest(String &out) {
-    char b[96];
+    char b[160];
     out += "MCP2515 @CS=";
     out += String((int)csPin);
     out += "\n";
@@ -556,7 +556,7 @@ public:
 
   // 把全部关键寄存器原样读出来，供诊断用
   void dumpRegs(String &out) {
-    char b[64];
+    char b[160];
     out += "MCP2515 @CS=";
     out += String((int)csPin);
     out += "  present=";

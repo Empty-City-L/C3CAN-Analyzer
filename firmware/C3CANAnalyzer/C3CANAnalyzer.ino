@@ -18,21 +18,24 @@
 #include "cfg.h"
 #include "app.h"
 #include "frame.h"
+#include "led.h"
+#include "led_inputs.h"
 
 extern void webBegin();
 extern void webLoop();
 extern bool webReady();
 
 static String gLine;
-static char gLedState = 0;
-static uint32_t gLedMs = 0;
 static uint32_t gStatMs = 0;
 static bool gAutoStat = false;
+static bool gGotCmd = false;
 
 // 串口命令分发
 static void handleSerialLine(const String &line) {
   if (line.length() == 0) return;
   if (line[0] != '!') return;
+  gGotCmd = true;
+  ledFlashConnect();
   CmdResult r = cmdExec(line);
   // 提取命令名用于应答
   int comma = line.indexOf(',');
@@ -84,10 +87,8 @@ void setup() {
   Serial.printf("Free heap: %lu\n", (unsigned long)ESP.getFreeHeap());
 #endif
 
-#if PIN_LED >= 0
-  pinMode(PIN_LED, OUTPUT);
-  digitalWrite(PIN_LED, HIGH);   // 板载 LED 低有效，先灭
-#endif
+  // 板载 GPIO8 是 WS2812 RGB 灯，必须用 rgbLedWrite 驱动
+  ledInit();
 
   // 看门狗
   esp_task_wdt_config_t wdt = {};
@@ -138,12 +139,26 @@ void loop() {
     outStat();
   }
 
-  // ---- LED 心跳 ----
-#if PIN_LED >= 0
-  if (now - gLedMs >= 500) {
-    gLedMs = now;
-    gLedState ^= 1;
-    digitalWrite(PIN_LED, gLedState ? LOW : HIGH);
+  // ---- 状态灯 ----
+  {
+    LedInputs li;
+    uint32_t fps = 0;
+    bool garb = false, nohw = false, boff = false;
+    for (int i = 0; i < 3; i++) {
+      CanBus *b = gBus[i];
+      if (!b) continue;
+      fps += b->rxRate + b->txRate;
+      if (b->garbage) garb = true;
+      if (b->enabled && !b->ok) nohw = true;
+      if (b->st.busOff) boff = true;
+    }
+    li.framesPerSec = fps;
+    li.simRunning = gSim.running;
+    li.anyGarbage = garb;
+    li.noHardware = nohw;
+    li.busOff = boff;
+    li.gotCommand = gGotCmd;
+    gGotCmd = false;
+    ledTick(now, li);
   }
-#endif
 }

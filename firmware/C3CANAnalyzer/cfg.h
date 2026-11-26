@@ -5,7 +5,7 @@
 #pragma once
 
 #define FW_NAME "C3CAN-Analyzer"
-#define FW_VER  "1.0.0"
+#define FW_VER  "1.0.1"
 
 // ---- 共享 SPI 总线 (MCP2515 x2) ----
 #define PIN_SCK   6
@@ -39,8 +39,17 @@
 #define PIN_TWAI_TX 0
 #define PIN_TWAI_RX 1
 
-// ---- 状态灯 (板载 LED, 可为 -1 关闭) ----
+// ---- 板载 RGB 状态灯 ----
+// 注意：ESP32-C3 DevKitM-1 的 GPIO8 上是 WS2812 可寻址 RGB 灯，
+// 不是普通单色 LED。必须用 rgbLedWrite() 驱动，digitalWrite 只会发出
+// 无效的脉冲串，结果是随机颜色（通常看起来是乱闪的蓝色）。
 #define PIN_LED 8
+
+// LED 行为：
+//   0 = 关闭（灯全灭，夜里不刺眼）
+//   1 = 状态灯（颜色表示健康度，见 led.cpp）
+//   2 = 心跳灯（固定颜色慢闪，只表示"活着"）
+#define LED_MODE 1
 
 // MCP2515 晶振: 同批 CAN 工程统一 8MHz, 写错会跑成半速
 #define MCP_FOSC 8000000UL
@@ -75,3 +84,5 @@
 
 // 调试: 串口打印启动信息
 #define BOOT_LOG 1
+// LED 亮度 0..255（WS2812 很亮，默认压低）
+#define LED_BRIGHT 24

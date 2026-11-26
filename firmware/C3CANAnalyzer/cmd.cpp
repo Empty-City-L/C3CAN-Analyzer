@@ -3,6 +3,7 @@
 #include <esp_timer.h>
 #include <ArduinoJson.h>
 #include <esp_task_wdt.h>
+#include "led.h"
 
 // 长循环（探测/扫描/台架）里必须喂狗，否则 15s 看门狗会把设备重启
 static inline void feedWdt() {
@@ -627,6 +628,21 @@ CmdResult cmdExec(const String &rawLine) {
     JsonDocument doc;
     doc["text"] = out;
     String s; serializeJson(doc, s); r.json = s;
+    return r;
+  }
+
+  // ---- !LED[,off|status|heartbeat] 灯控 ----
+  if (cmd == "!LED") {
+    if (n >= 2) {
+      String a = parts[1];
+      a.toLowerCase();
+      if (a == "off" || a == "0") ledSetMode(0);
+      else if (a == "heartbeat" || a == "2") ledSetMode(2);
+      else if (a == "status" || a == "1") ledSetMode(1);
+      else { r.ok = false; r.json = "usage !LED,off|status|heartbeat"; return r; }
+    }
+    const char *nm = ledMode() == 0 ? "off" : (ledMode() == 2 ? "heartbeat" : "status");
+    r.json = String("{\"ok\":true,\"led\":\"") + nm + "\"}";
     return r;
   }
 
