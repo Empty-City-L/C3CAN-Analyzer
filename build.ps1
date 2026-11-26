@@ -95,6 +95,17 @@ if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
 }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $outDir = Join-Path $OutputRoot $stamp
+
+# 每次构建会往 build-out 写几十 MB（elf/map），不清理会很快堆到 GB 级。
+# 这里只保留最近 3 次，更早的自动删掉。
+if (Test-Path $OutputRoot) {
+    $old = @(Get-ChildItem $OutputRoot -Directory -ErrorAction SilentlyContinue |
+             Sort-Object Name -Descending | Select-Object -Skip 3)
+    foreach ($d in $old) {
+        Remove-Item -Recurse -Force $d.FullName -ErrorAction SilentlyContinue
+    }
+    if ($old.Count) { Write-Host ("清理旧构建: " + $old.Count + " 个") }
+}
 # 稳定的编译缓存目录：跨次复用，增量编译快很多
 $buildDir = Join-Path $root 'firmware\.build-cache'
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
@@ -197,6 +208,10 @@ if (-not $NoFlash) {
         }
     }
 }
+
+# arduino-cli 有时会在 sketch 目录下留一份 build/，几十 MB，顺手清掉
+$sketchBuild = Join-Path $sketchDir 'build'
+if (Test-Path $sketchBuild) { Remove-Item -Recurse -Force $sketchBuild -ErrorAction SilentlyContinue }
 
 Write-Host ''
 Write-Host "产物目录: $outDir"
