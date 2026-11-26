@@ -12,7 +12,7 @@
 | INT | 有，但本固件纯轮询不用中断 |
 | 本工程 MCP2515 引脚 | SCK=6, MISO=2, MOSI=7, CS_A=10, INT_A=3, CS_B=5, INT_B=4 |
 | 本工程 TWAI 引脚 | TX=0, RX=1（需外接收发器） |
-| **板载 LED** | GPIO8 是 **WS2812 可寻址 RGB**，不是普通单色灯。必须 `rgbLedWrite()`，`digitalWrite` 会喂无效脉冲导致随机颜色 |
+| **板载 LED** | GPIO8 是**普通单色蓝灯，低电平点亮**（`digitalWrite(8, LOW)` 亮）。不是 WS2812 |
 
 ## 当前台架配置
 
@@ -34,10 +34,16 @@
 4. **MISO 悬空会读回 0xFF**。无片时产生 ID=0x1FFFFFFF 的伪帧。
    驱动有有效性校验 + 自动隔离，不要移除。
 
-5. **GPIO8 的灯是 WS2812，不是普通 LED**。用 `digitalWrite` 驱动它会
-   给它喂一段无效脉冲串，WS2812 会保留上次自检的残留颜色 ——
-   现象是"蓝灯一直乱闪，跟固件逻辑对不上"。必须用 `rgbLedWrite()`
-   （核心自带，RMT 精确时序）。这是 v1.0.0 的 bug，v1.0.1 已修。
+5. **GPIO8 是普通单色 LED，不是 WS2812**（v1.0.1 曾误判成 WS2812 并改用
+   `rgbLedWrite`，那对单色灯就是高频脉冲，灯会一直半亮/乱抖，已回退）。
+
+   判断依据：v1.0.0 用 `digitalWrite` 驱动时是**干净的 500ms 方波**闪烁；
+   若真是 WS2812，`digitalWrite` 只会喂乱码，绝不可能产生稳定 1Hz 闪。
+   **拿示波器/肉眼看波形是最快的验证手段，不要只看变体头文件里的
+   `PIN_RGB_LED`** —— 那是 esp32c3 通用变体定义，不代表具体板子。
+
+   `cfg.h` 里 `LED_KIND_MONO` / `LED_ACTIVE_LOW` 控制驱动方式与极性。
+   换到真 WS2812 板子时切 `LED_KIND_RGB`。
 
 ## 固件工程默认使用 Git 仓库
 

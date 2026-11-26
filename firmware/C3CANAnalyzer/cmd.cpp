@@ -639,7 +639,12 @@ CmdResult cmdExec(const String &rawLine) {
       if (a == "off" || a == "0") ledSetMode(0);
       else if (a == "heartbeat" || a == "2") ledSetMode(2);
       else if (a == "status" || a == "1") ledSetMode(1);
-      else { r.ok = false; r.json = "usage !LED,off|status|heartbeat"; return r; }
+      else if (a == "test") {          // 常亮 3 秒，供人工确认极性
+        ledSelfTest();
+        r.json = "{\"ok\":true,\"led\":\"test\",\"note\":\"常亮 3 秒\"}";
+        return r;
+      }
+      else { r.ok = false; r.json = "usage !LED,off|status|heartbeat|test"; return r; }
     }
     const char *nm = ledMode() == 0 ? "off" : (ledMode() == 2 ? "heartbeat" : "status");
     r.json = String("{\"ok\":true,\"led\":\"") + nm + "\"}";

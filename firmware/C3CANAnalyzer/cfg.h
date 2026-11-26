@@ -39,17 +39,27 @@
 #define PIN_TWAI_TX 0
 #define PIN_TWAI_RX 1
 
-// ---- 板载 RGB 状态灯 ----
-// 注意：ESP32-C3 DevKitM-1 的 GPIO8 上是 WS2812 可寻址 RGB 灯，
-// 不是普通单色 LED。必须用 rgbLedWrite() 驱动，digitalWrite 只会发出
-// 无效的脉冲串，结果是随机颜色（通常看起来是乱闪的蓝色）。
+// ---- 板载状态灯 ----
+// 本板 GPIO8 是一颗普通单色蓝色 LED（不是 WS2812）。
+// 判断依据：v1.0.0 用 digitalWrite 驱动时是干净的 500ms 方波闪烁；
+// 若是 WS2812，digitalWrite 只会喂乱码脉冲，不可能产生稳定 1Hz 闪。
+//
+// 驱动方式（写错会出问题）：
+//   LED_KIND_MONO  -> digitalWrite 高低电平（本板）
+//   LED_KIND_RGB   -> rgbLedWrite()（WS2812 板子，如 lolin_c3_mini）
 #define PIN_LED 8
+#define LED_KIND_MONO 1
+//#define LED_KIND_RGB 1
+
+// 极性：0 = 低电平点亮（大多数开发板，含本板）
+//       1 = 高电平点亮
+#define LED_ACTIVE_LOW 1
 
 // LED 行为：
 //   0 = 关闭（灯全灭，夜里不刺眼）
-//   1 = 状态灯（颜色表示健康度，见 led.cpp）
-//   2 = 心跳灯（固定颜色慢闪，只表示"活着"）
-#define LED_MODE 1
+//   1 = 状态模式（用闪烁节奏区分状态，见 led.cpp）
+//   2 = 心跳（1Hz 均匀闪，只表示"活着"）
+#define LED_MODE 2
 
 // MCP2515 晶振: 同批 CAN 工程统一 8MHz, 写错会跑成半速
 #define MCP_FOSC 8000000UL
@@ -84,5 +94,5 @@
 
 // 调试: 串口打印启动信息
 #define BOOT_LOG 1
-// LED 亮度 0..255（WS2812 很亮，默认压低）
+// RGB 灯亮度 0..255（仅 LED_KIND_RGB 生效）
 #define LED_BRIGHT 24
