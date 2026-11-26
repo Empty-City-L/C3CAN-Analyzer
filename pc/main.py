@@ -25,6 +25,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import List, Optional
 
 import decoder
+import settings
 import theme as T
 from canlink import (
     DEFAULT_BAUD, DEVICE_AP_IP, DEVICE_TCP_PORT, CanLink, demo_frames, serial_ports,
@@ -35,6 +36,17 @@ from frames import (
 
 POLL_MS = 40
 BATCH_LIMIT = 6000
+
+
+def _geometry_ok(geo: str) -> bool:
+    """`geometry()` 在窗口还没真正布局时返回 `1x1+0+0`，存下来下次就会开出
+    1x1 的窗口，等于把程序废掉。这里只接受尺寸合理的值。"""
+    try:
+        size = geo.split("+")[0].split("-")[0]
+        w, h = size.split("x")
+        return int(w) >= 800 and int(h) >= 500
+    except Exception:
+        return False
 
 
 class App(tk.Tk):
@@ -65,6 +77,9 @@ class App(tk.Tk):
         self.after(POLL_MS, self._pump)
         self.after(1000, self._refresh_counters)
 
+        # 命令行优先，其次上次使用的配置，最后才是默认的离线模拟
+        self._restore_settings()
+
         if args.sim:
             self.connect_sim("t2can")
         elif args.port:
@@ -77,8 +92,68 @@ class App(tk.Tk):
             self.var_host.set(host or DEVICE_AP_IP)
             self.var_tcp_port.set(port or str(DEVICE_TCP_PORT))
             self.connect_tcp()
+        elif self._autoconnect_hint:
+            self._auto_connect_last()
         if args.demo:
             self.after(400, self.load_demo)
+
+    # ============================================================
+    #  配置记忆
+    # ============================================================
+    def _restore_settings(self) -> None:
+        """把上次的串口/波特率/窗口大小恢复出来。"""
+        st = settings.load()
+        self._settings = st
+        self._autoconnect_hint = False
+        try:
+            port = str(st.get("port") or "").strip()
+            if port:
+                self.var_port.set(port)
+            baud = str(st.get("baud") or "").strip()
+            if baud:
+                self.var_baud.set(baud)
+            host = str(st.get("host") or "").strip()
+            if host:
+                self.var_host.set(host)
+            tcp_port = str(st.get("tcp_port") or "").strip()
+            if tcp_port:
+                self.var_tcp_port.set(tcp_port)
+            backend = str(st.get("backend") or "").strip()
+            if backend in ("串口", "TCP"):
+                self.var_backend.set(backend)
+                self._autoconnect_hint = bool(st.get("autoconnect", True)) and bool(port)
+            geo = str(st.get("geometry") or "").strip()
+            if _geometry_ok(geo):
+                self.geometry(geo)
+        except Exception:
+            pass
+
+    def _auto_connect_last(self) -> None:
+        """双击打开时自动连上次用的串口。连不上会自己退避重试，不弹框。"""
+        backend = str(self.var_backend.get())
+        try:
+            if backend == "串口":
+                self.connect_serial()
+            elif backend == "TCP":
+                self.connect_tcp()
+        except Exception as exc:
+            self.set_status("自动连接失败: %s" % exc)
+
+    def _save_settings(self) -> None:
+        try:
+            st = dict(getattr(self, "_settings", None) or settings.load())
+            st["backend"] = str(self.var_backend.get())
+            st["port"] = str(self.var_port.get()).strip()
+            st["baud"] = str(self.var_baud.get()).strip()
+            st["host"] = str(self.var_host.get()).strip()
+            st["tcp_port"] = str(self.var_tcp_port.get()).strip()
+            geo = self.geometry()
+            if _geometry_ok(geo):
+                st["geometry"] = geo
+            st["autoconnect"] = True
+            settings.save(st)
+        except Exception:
+            pass
 
     # ============================================================
     #  布局
@@ -272,6 +347,7 @@ class App(tk.Tk):
         if not port:
             messagebox.showwarning("缺少串口", "请先选择或输入串口名（如 COM17）")
             return
+        self._save_settings()
         try:
             baud = int(self.var_baud.get())
         except ValueError:
@@ -285,6 +361,7 @@ class App(tk.Tk):
             port = int(self.var_tcp_port.get())
         except ValueError:
             port = DEVICE_TCP_PORT
+        self._save_settings()
         self.link.open_tcp(host, port, reconnect=True)
         self.set_status("正在连接 TCP %s:%d …" % (host, port))
 
@@ -540,6 +617,7 @@ class App(tk.Tk):
 
     def _on_close(self) -> None:
         try:
+            self._save_settings()
             self._stop_replay()
             if self.logging_on:
                 self._stop_log()

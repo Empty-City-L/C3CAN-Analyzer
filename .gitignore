@@ -1,6 +1,9 @@
 # 编译产物
 build/
 build-out/
+.venv-build/
+pc/build/
+pc/dist/
 .build-cache/
 Final-Build/
 build_variants/
@@ -30,3 +33,6 @@ _*.py
 # 系统
 .DS_Store
 Thumbs.db
+# 打包产物（可重新生成，不入库）
+C3CAN-Analyzer.exe
+pc/c3can.spec.bak

@@ -5,6 +5,15 @@ ESP32-C3 三路 CAN **协议分析仪**，专门针对**特斯拉**总线调试�
 > 从同目录下的 `C3VehicleSim`（原「C3 CAN 测试台」）演化而来：保留了能用的 MCP2515 驱动与报文模拟，
 > 补齐了分析仪应有的全部能力，并把单路扩展到三路、串口协议对齐 T2CAN 的 `@CAN` 格式。
 
+## 立刻开始
+
+**双击 `C3CAN-Analyzer.exe`** —— 单文件，不需要装 Python。
+
+第一次：后端选「串口」→ 端口选 COM17 → 点连接。
+之后：自动记住，双击就直连。
+
+详细步骤见 **[使用说明.md](使用说明.md)**。没有板子也能用：后端选「离线模拟」→ 点「演示数据」。
+
 ---
 
 ## 1. 它是什么
@@ -120,13 +129,29 @@ ESP32-C3 三路 CAN **协议分析仪**，专门针对**特斯拉**总线调试�
 
 ### 3.3 PC 上位机
 
+**发布版（推荐）**
+
+```
+双击 C3CAN-Analyzer.exe
+```
+
+**开发版**
+
 ```powershell
 cd pc
 python -m pip install -r requirements.txt
 python main.py                     # 打开 GUI
 python main.py --port COM17        # 直连
-python selftest.py                 # 无硬件自检
+python selftest.py                 # 147 项无硬件自检
 ```
+
+**重新打包 exe**（改过 pc/ 之后）
+
+```powershell
+.\build-exe.ps1
+```
+
+用隔离的 `.venv-build` 环境，不碰系统 Python。产物 11.5MB，启动 0.3 秒。
 
 ---
 
@@ -134,7 +159,10 @@ python selftest.py                 # 无硬件自检
 
 ```
 C3CAN-Analyzer/
-├─ build.ps1                 编译/烧录脚本（隔离工具链）
+├─ C3CAN-Analyzer.exe        上位机（双击即用，不需要 Python）
+├─ build-exe.ps1             重新打包 exe
+├─ 使用说明.md                中文操作手册（先看这个）
+├─ build.ps1                 固件编译/烧录脚本（隔离工具链）
 ├─ docs/
 │  ├─ PROTOCOL.md            串口 + HTTP 协议契约（固件与上位机共用）
 │  ├─ WIRING.md              接线与电气注意事项
