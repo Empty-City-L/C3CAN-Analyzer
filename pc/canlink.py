@@ -239,7 +239,7 @@ class SimVehicle:
         """全零载荷 + 正确校验（0x3E9/0x3F5/0x2E1 这类演示帧）。"""
         d = bytearray(8)
         self._csum(d, can_id)
-        return bytes(d)
+        return bytes(d)  # 已含校验（_csum 写入 csum_index 位）
 
     # ---- 一周期 ----
     def tick_frames(self) -> List[Tuple[str, int, bytes]]:

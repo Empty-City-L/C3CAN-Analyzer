@@ -5,7 +5,7 @@
 #pragma once
 
 #define FW_NAME "C3CAN-Analyzer"
-#define FW_VER  "1.0.7"
+#define FW_VER  "1.0.8"
 
 // ---- 共享 SPI 总线 (MCP2515 x2) ----
 #define PIN_SCK   6

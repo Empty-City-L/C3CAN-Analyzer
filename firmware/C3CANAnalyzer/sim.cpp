@@ -211,9 +211,10 @@ void simTick(uint32_t nowMs, void (*emit)(uint8_t bus, uint32_t id, uint8_t dlc,
   if (gSim.tick % 10 == 0 && EMIT_OK(1)) {
     simBuild118(d); emit(1, 0x118, 8, d); gSim.sent++;
     simBuild145(d); emit(1, 0x145, 8, d); gSim.sent++;
-    memset(d, 0, 8); emit(1, 0x3E9, 8, d); gSim.sent++;
-    memset(d, 0, 8); emit(1, 0x3F5, 8, d); gSim.sent++;
-    memset(d, 0, 8); emit(1, 0x2E1, 8, d); gSim.sent++;
+    // 占位帧也要带正确校验，否则上位机按特斯拉校验规则一算就标红（BAD）
+    memset(d, 0, 8); d[7] = teslaChecksum(0x3E9, d); emit(1, 0x3E9, 8, d); gSim.sent++;
+    memset(d, 0, 8); d[7] = teslaChecksum(0x3F5, d); emit(1, 0x3F5, 8, d); gSim.sent++;
+    memset(d, 0, 8); d[7] = teslaChecksum(0x2E1, d); emit(1, 0x2E1, 8, d); gSim.sent++;
   }
 
   // 3CAN 档案：三路都要有稳定流量，且各路线上的 ID 集合互不重叠，
@@ -226,9 +227,9 @@ void simTick(uint32_t nowMs, void (*emit)(uint8_t bus, uint32_t id, uint8_t dlc,
     if (gSim.tick % 5 == 0 && EMIT_OK(1)) {
       uint8_t z[8];
       memset(z, 0, 8);
-      emit(1, 0x3E9, 8, z); gSim.sent++;
-      emit(1, 0x3F5, 8, z); gSim.sent++;
-      emit(1, 0x2E1, 8, z); gSim.sent++;
+      z[7] = teslaChecksum(0x3E9, z); emit(1, 0x3E9, 8, z); gSim.sent++;
+      memset(z, 0, 8); z[7] = teslaChecksum(0x3F5, z); emit(1, 0x3F5, 8, z); gSim.sent++;
+      memset(z, 0, 8); z[7] = teslaChecksum(0x2E1, z); emit(1, 0x2E1, 8, z); gSim.sent++;
     }
   }
 }
