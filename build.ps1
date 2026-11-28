@@ -145,17 +145,23 @@ $part = Get-ChildItem $artDir -Filter '*.ino.partitions.bin' | Select-Object -Fi
 $full = Join-Path $artDir 'C3CANAnalyzer.FULLFLASH.bin'
 
 if ($bin -and $boot -and $part) {
-    $esptool = Get-ChildItem (Join-Path $srcData 'packages\esp32\tools\esptool_py') -Recurse -Filter 'esptool.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    # 必须强制成标量：Get-ChildItem 可能返回 0 个或多个（多版本并存），
+    # 直接管道给 Select-Object 有时仍留下数组，后面 & $esptool.Source 会报"无效对象"
+    $esptool = @(Get-ChildItem (Join-Path $srcData 'packages\esp32\tools\esptool_py') -Recurse -Filter 'esptool.exe' -ErrorAction SilentlyContinue)[0]
     if (-not $esptool) {
-        $esptool = Get-ChildItem (Join-Path $isoData 'packages\esp32\tools\esptool_py') -Recurse -Filter 'esptool.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+        $esptool = @(Get-ChildItem (Join-Path $isoData 'packages\esp32\tools\esptool_py') -Recurse -Filter 'esptool.exe' -ErrorAction SilentlyContinue)[0]
     }
-    if ($esptool) {
-        $verTxt = (& $esptool.Source version 2>&1) -join ' '
+    # FileInfo 没有 .Source 属性（旧代码写成 $esptool.Source，展开成 $null，
+    # & 直接报"无效对象"，于是合并永远失败）。这里统一取 FullName。
+    $esptoolExe = if ($esptool) { $esptool.FullName } else { '' }
+    if ($esptoolExe -and -not (Test-Path $esptoolExe)) { $esptoolExe = '' }
+    if ($esptoolExe) {
+        $verTxt = (& $esptoolExe version 2>&1) -join ' '
         $mergeCmd = if ($verTxt -match 'v5\.') { 'merge-bin' } else { 'merge_bin' }
         $margs = @('--chip', 'esp32c3', $mergeCmd, '-o', $full,
                    '--flash-mode', 'dio', '--flash-freq', '80m', '--flash-size', '4MB',
                    '0x0', $boot.FullName, '0x8000', $part.FullName, '0x10000', $bin.FullName)
-        $mergeOut = (& $esptool.Source @margs 2>&1) -join [Environment]::NewLine
+        $mergeOut = (& $esptoolExe @margs 2>&1) -join [Environment]::NewLine
         if (-not (Test-Path $full)) {
             Write-Host '合并失败，esptool 输出：' -ForegroundColor Yellow
             Write-Host $mergeOut -ForegroundColor DarkGray

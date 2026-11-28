@@ -150,12 +150,8 @@ void appInit() {
   idStatReset();
   busInitAll();
 
-  for (int i = 0; i < 3; i++) {
-    if (!gBus[i]) continue;
-    gBus[i]->rateMs = millis();
-    gBus[i]->begin(DEF_BITRATE);
-  }
-  busApplyTopology();
+  // 3CAN：三路一起上电（A/B 两片 MCP + C 的 TWAI），再按实际在位情况收敛拓扑
+  busBringUpAll(DEF_BITRATE);
 }
 
 void appLoop() {

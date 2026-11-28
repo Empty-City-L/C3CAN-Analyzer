@@ -101,6 +101,7 @@ struct ProbeInfo {
   bool     sent = false;
   String   verdict;         // 一句话结论
   String   level;           // ok / warn / fail
+  String   text;            // 完整人类可读报告
 };
 
 struct AutobaudHit {
@@ -109,14 +110,59 @@ struct AutobaudHit {
   bool     hit = false;
 };
 
+// ---------------- 3CAN 台架自检 ----------------
+// 每一路独立记一套结果：回环是否通、有没有串线、收到多少帧、物理层判读。
+struct BusBench {
+  bool     present = false;     // 硬件在位
+  bool     enabled = false;     // 拓扑上启用
+  bool     ok = false;          // 驱动就绪
+  const char *drv = "none";
+  uint32_t bitrate = 0;
+  uint32_t xtal = 0;            // MCP 外部晶振 / TWAI 量化时钟
+
+  // 阶段 1：控制器回环（验证 SPI / 控制器 / 位时序，不依赖收发器与总线）
+  // loopApplicable=false 表示"这个控制器在固件层面取不到自环帧"，
+  // 属信息项，不计入 PASS/FAIL —— 否则会给出一堆假的 FAIL。
+  bool     loopSent = false;
+  bool     loopEcho = false;
+  bool     loopApplicable = true;
+  uint32_t loopRx = 0;
+
+  // 阶段 2：三路隔离（本路专属 ID 是否被别路收到 = 串线）
+  uint32_t ownId = 0;
+  uint32_t ownTx = 0;
+  uint32_t leakedTo[3] = {0, 0, 0};   // 被第 k 路当成接收帧抓到
+
+  // 阶段 3：流量（模拟器 / 对端）
+  uint32_t rx = 0, tx = 0, ids = 0;
+  uint8_t  tec = 0, rec = 0;
+  bool     ackSeen = false;     // 发一帧后 TEC 未涨且收到过帧 = 真的有人在应答
+  bool     ackUnknown = false;  // 帧发出去了但线上既无应答也无帧 —— 空台架，无法判读
+
+  String   note;
+};
+
 struct BenchInfo {
-  uint32_t rxA = 0, rxB = 0, rxC = 0;
-  uint32_t hit39B = 0, hit293 = 0, hit334 = 0, hit249 = 0, hit3FD = 0, hitOther = 0;
-  bool     pass39B = false, pass293 = false, pass334 = false, pass249 = false, pass3FD = false;
+  BusBench bus[3];
+  uint32_t totalTx = 0, totalRx = 0;
+  uint32_t crosstalk = 0;       // 串线事件总数
+  uint32_t activeBuses = 0;
+  uint32_t peerFrames = 0;      // 非本机发出的帧（对端/真车）
+  bool     triplePass = false;  // 三路同时在跑且互不串
   String   verdict;
   String   level;
+  String   text;
 };
 
 String probeBus(uint8_t bus, uint32_t ms, ProbeInfo *info = nullptr);
 String autobaud(uint8_t bus, AutobaudHit *hits = nullptr, uint8_t *hitCount = nullptr);
+// 旧签名保留（只做两路 A/C 的粗略判定），内部走 benchRun3
 String benchRun(uint32_t seconds, uint8_t profile, BenchInfo *info = nullptr);
+// 3CAN 全量自检：回环 -> 隔离 -> 流量 -> 物理层，逐路出结论
+String benchRun3(uint32_t seconds, uint8_t profile, BenchInfo *info = nullptr);
+// 三路拓扑摘要（present/enabled/ok/xtal/bitrate），!BUSINFO 用
+String topologyText();
+// 3CAN 自检结果序列化（!BENCH / POST /api/bench 共用）
+String benchJson(const BenchInfo &bi, const String &text);
+// 单路控制器回环自检（!LOOP：新装一路先单独验 SPU/控制器/位时序）
+String loopbackTest(uint8_t bus, String *detail = nullptr);

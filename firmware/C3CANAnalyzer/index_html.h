@@ -143,6 +143,7 @@ canvas{background:#0d1117;border:1px solid #222a33;border-radius:6px;width:100%;
     <h2>车辆报文模拟（喂 T2CAN / P4CAN）</h2>
     <div class="row">
       <label class="f">档位<select id="simProfile">
+        <option value="3can">3CAN（A=CHASSIS，B=BODY/VEH，C=PARTY 三路全打）</option>
         <option value="t2can">T2CAN（A=0x399/0x39B，C=0x370/0x257）</option>
         <option value="p4can">P4CAN（高频，A+C 全量）</option>
         <option value="off">停止</option>
@@ -233,11 +234,17 @@ canvas{background:#0d1117;border:1px solid #222a33;border-radius:6px;width:100%;
     <pre id="probeOut" style="margin-top:8px">未运行</pre>
   </div>
   <div class="card">
-    <h2>台架自检（T2CAN 2 路固件）</h2>
+    <h2>3CAN 台架自检（回环 → 三路隔离 → 流量 → 物理层）</h2>
     <div class="row">
       <label class="f">秒数<input id="benchSec" value="20" size="5"></label>
-      <label class="f">模拟档<select id="benchProf"><option value="t2can">T2CAN</option><option value="p4can">P4CAN</option></select></label>
+      <label class="f">模拟档<select id="benchProf">
+        <option value="3can">3CAN</option><option value="t2can">T2CAN</option>
+        <option value="p4can">P4CAN</option><option value="off">不灌流量</option>
+      </select></label>
       <button class="act" id="btnBench">开始自检</button>
+      <button class="ghost" id="btnLoopA">回环 A</button>
+      <button class="ghost" id="btnLoopB">回环 B</button>
+      <button class="ghost" id="btnLoopC">回环 C</button>
       <span class="mut" id="benchMsg"></span>
     </div>
     <pre id="benchOut" style="margin-top:8px">未运行</pre>
@@ -268,15 +275,23 @@ canvas{background:#0d1117;border:1px solid #222a33;border-radius:6px;width:100%;
   <div class="card">
     <h2>通道开关（拓扑）</h2>
     <div class="mut" style="margin-bottom:8px">
-      单 MCP2515 板子只有 A + C 两路；B 关闭时不采集也不发送，不产生错误。
-      装了第二片可用 !BUS,B,on 打开。
+      3CAN：A = 板载 MCP2515（CHASSIS），B = 新购 MCP2515 模块（BODY/VEH），
+      C = 原生 TWAI + 外接收发器（PARTY）。关掉某路后该路不采集也不发送。
     </div>
     <div class="row" id="busSw">
-      <label class="i"><input type="checkbox" id="swA" checked onchange="busTog('A',this.checked)"> BUS A（MCP2515 · BODY）</label>
-      <label class="i"><input type="checkbox" id="swB" onchange="busTog('B',this.checked)"> BUS B（MCP2515 #2）</label>
+      <label class="i"><input type="checkbox" id="swA" checked onchange="busTog('A',this.checked)"> BUS A（MCP2515 #1 · CHASSIS）</label>
+      <label class="i"><input type="checkbox" id="swB" checked onchange="busTog('B',this.checked)"> BUS B（MCP2515 #2 · BODY/VEH）</label>
       <label class="i"><input type="checkbox" id="swC" checked onchange="busTog('C',this.checked)"> BUS C（TWAI · PARTY）</label>
     </div>
-    <div class="mut" id="busSwMsg"></div>
+    <div class="row">
+      <button class="ghost" id="btnBusUp">三路重建</button>
+      <label class="f">B 路晶振<select id="xtalHz">
+        <option value="8000000">8 MHz</option>
+        <option value="16000000">16 MHz</option>
+        <option value="12000000">12 MHz</option></select></label>
+      <button class="ghost" id="btnXtal">应用晶振</button>
+      <span class="mut" id="busSwMsg"></span>
+    </div>
   </div>
   <div class="card">
     <h2>串口命令控制台</h2>
@@ -401,10 +416,19 @@ function renderStatus(d){
   set('simSent',sim.sent||0);
   renderCyclic(d.cyclic||[]);
   renderGw(d.gw||[]);
+  function busLine(n,o){
+    var ref=(o.ref_hz||0)? (o.ref_hz/1e6).toFixed(0)+'MHz':'-';
+    return n+': '+(o.drv||'-')+' '+(o.present?'在位':'缺片')+
+      '  ref='+ref+'  br='+((o.bitrate||0)/1000)+'k  TEC='+(o.tec||0)+
+      ' REC='+(o.rec||0)+' mode='+(o.mode||'-')+' rx='+(o.rx||0)+
+      ' tx='+(o.tx||0)+' fail='+(o.txFail||0)+
+      (o.busOff?' busoff='+o.busOff:'')+
+      (o.rxNoise?' noise='+o.rxNoise:'')+((o.one_shot)?' 1shot':' retry')+'\n';
+  }
   $('regOut').textContent=
-    'A: TEC='+(a.tec||0)+' REC='+(a.rec||0)+' mode='+(a.mode||'-')+' rx='+(a.rx||0)+' tx='+(a.tx||0)+' fail='+(a.txFail||0)+' busoff='+(a.busOff||0)+'\n'+
-    'B: TEC='+(b.tec||0)+' REC='+(b.rec||0)+' mode='+(b.mode||'-')+' rx='+(b.rx||0)+' tx='+(b.tx||0)+'\n'+
-    'C: TEC='+(c.tec||0)+' REC='+(c.rec||0)+' mode='+(c.mode||'-')+' rx='+(c.rx||0)+' tx='+(c.tx||0)+' overrun='+(c.rxOverrun||0)+'\n'+
+    busLine('A',a)+busLine('B',b)+busLine('C',c)+
+    '拓扑: '+(d.can_mode||'?')+'  active='+(d.active_buses||0)+
+    ' present='+(d.present_buses||0)+'  triple_ready='+(d.triple_ready?'yes':'no')+'\n'+
     'loop max='+((d.loop_max_us||0)/1000).toFixed(2)+'ms  heap='+d.free_heap+'  min='+d.min_heap;
 }
 
@@ -547,10 +571,36 @@ $('btnAutobaud').onclick=function(){
   api('/api/autobaud',{bus:$('diagBus').value}).then(function(r){$('probeOut').textContent=r.text;});
 };
 $('btnBench').onclick=function(){
-  $('benchMsg').textContent='运行中，请等待...';
+  var sec=+$('benchSec').value||20;
+  $('benchMsg').textContent='运行中（约 '+sec+' 秒），请等待...';
   $('benchOut').textContent='采集中...';
-  api('/api/bench',{sec:+$('benchSec').value,profile:$('benchProf').value}).then(function(r){
-    $('benchOut').textContent=r.text;$('benchMsg').textContent='完成';
+  api('/api/bench',{sec:sec,profile:$('benchProf').value}).then(function(r){
+    $('benchOut').textContent=r.text;
+    $('benchMsg').textContent='完成 · '+(r.level||'')+' · '+r.active_buses+' 路 · 串线 '+(r.crosstalk||0);
+    poll();
+  });
+};
+function loopBus(b){
+  $('benchMsg').textContent='回环 BUS '+b+' ...';
+  api('/api/loop',{bus:b}).then(function(r){
+    $('benchOut').textContent=r.text;
+    $('benchMsg').textContent='BUS '+b+' 回环'+(r.ok?'通过':'未通过');
+    poll();
+  });
+}
+$('btnLoopA').onclick=function(){loopBus('A');};
+$('btnLoopB').onclick=function(){loopBus('B');};
+$('btnLoopC').onclick=function(){loopBus('C');};
+$('btnBusUp').onclick=function(){
+  api('/api/busup',{bitrate:500000}).then(function(r){
+    $('busSwMsg').textContent='已重建 '+r.active+' 路 @'+r.bitrate;
+    poll();
+  });
+};
+$('btnXtal').onclick=function(){
+  api('/api/xtal',{bus:'B',hz:+$('xtalHz').value}).then(function(r){
+    $('busSwMsg').textContent='BUS '+r.bus+' 晶振 → '+(r.now/1e6)+' MHz';
+    poll();
   });
 };
 $('btnCfApply').onclick=function(){

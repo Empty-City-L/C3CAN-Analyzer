@@ -13,7 +13,7 @@ from typing import Any, Dict
 APP_NAME = "C3CAN-Analyzer"
 
 DEFAULTS: Dict[str, Any] = {
-    "backend": "离线模拟 (t2can)",
+    "backend": "离线模拟 (3can)",
     "port": "",
     "baud": "921600",
     "host": "192.168.4.1",

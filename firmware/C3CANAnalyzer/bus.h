@@ -50,6 +50,24 @@ public:
   }
   virtual void dumpRegs(String &out) { out += "no register dump for this driver\n"; }
   virtual void spiSelfTest(String &out) { out += "no spi selftest for this driver\n"; }
+  // 回环自检诊断：回环不通时必须能看出控制器停在哪（TWAI 尤其需要，
+  // 它的模式是 install 时固定的，配置错了只能靠状态判读）
+  virtual void selfTestInfo(String &out) { out += "  (no selftest info)\n"; }
+  // 进/出"控制器内部自环"窗口。MCP 用 LOOPBACK 模式（setMode 已覆盖），
+  // TWAI 必须直接改 MOD.STM 位（IDF 的 NO_ACK 在 C3 上不产生回环）。
+  // 返回 false 表示该驱动不支持/切换失败。
+  virtual bool beginSelfTest() { return true; }
+  virtual void endSelfTest() { }
+  // 控制器内部自发自收一帧。TWAI 必须用寄存器级 SRR（IDF 的 transmit 不置 SRR，
+  // 所以普通 send() 在自环下永远收不到自己的帧）；MCP 用普通 send() 即可（硬件回环）。
+  virtual bool selfLoopFrame(uint32_t id, const uint8_t *data, uint8_t dlc) {
+    return send(id, dlc, data, false, false);
+  }
+
+  // 位时序相关：MCP2515 用外部晶振，TWAI 用内部时钟源，两者语义不同。
+  // 把 "当前认定的参考时钟" 暴露成统一字段，状态里好判读"两片晶振是不是接错了"。
+  virtual uint32_t refClockHz() { return 0; }
+  virtual bool     setRefClock(uint32_t hz) { (void)hz; return false; }
 
   BusStats st;
   uint32_t bitrate = DEF_BITRATE;
@@ -73,6 +91,11 @@ extern CanBus *gBus[3];
 const char *busName(uint8_t b);
 uint8_t busIndexFromChar(char c);
 const char *modeName(uint8_t m);
+
+// 3CAN 拓扑：把三路都拉起来（含新装第二片 MCP 与 TWAI 收发器）
+void busBringUpAll(uint32_t bitrate);
+uint32_t busCountActive();
+const char *busKindName(uint8_t b);   // MP2515 / TWAI / none
 
 // 统计速率（每秒调用一次）
 void busUpdateRates(uint32_t nowMs);

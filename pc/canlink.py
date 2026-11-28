@@ -37,13 +37,22 @@ COMMANDS = (
     "!PING", "!STAT", "!STREAM on|off", "!TX <bus>,<id>,<dlc>,<hex>[,ext][,rtr]",
     "!SPEED <bus>,<bitrate>", "!MODE <bus>,<normal|listen|loopback|oneshot>",
     "!BUS <bus>,on|off",
+    "!BUSINFO",                       # 三路拓扑速览
+    "!BUSUP [bitrate]",               # 三路整体重建
+    "!LOOP <bus>",                    # 单路控制器回环（新装一路先测这个）
+    "!XTAL <bus>,<hz>",               # 现场改正 MCP 晶振（8M/16M）
     "!REG [bus]",
     "!SPITEST [bus]",
     "!FILTER <bus>,<id>,<mask>", "!CYCLIC add|del|clr|on|off|list ...",
-    "!GW <from>,<to>,<idlist|*>", "!SIM <off|t2can|p4can>",
+    "!GW <from>,<to>,<idlist|*>", "!SIM <off|t2can|p4can|3can>",
     "!SIMV key=value,...", "!PROBE <bus>[,ms]", "!AUTOBAUD <bus>",
-    "!BENCH <sec>", "!SNAP start|stop|dump", "!CLEAR", "!RESET",
+    "!BENCH <sec>[,profile]", "!SNAP start|stop|dump", "!CLEAR", "!RESET",
 )
+
+# 三路专属 ID：台架自检时每路发这个，别的路收到就是串线。
+# 与 firmware/cmd.cpp 的 BENCH_OWN_ID[] 必须保持一致（tests/test_protocol.py 会比对）。
+BENCH_OWN_ID = {"A": 0x6A1, "B": 0x6A2, "C": 0x6A3}
+BUS_LIST = ("A", "B", "C")
 
 
 # ============================================================
@@ -127,8 +136,10 @@ def parse_line(line: str) -> Optional[Event]:
 class SimVehicle:
     """按 firmware/sim.cpp 的位布局生成特斯拉帧（0x399/0x39B/0x389/0x370/...）。"""
 
-    def __init__(self, profile: str = "t2can") -> None:
-        self.profile = profile if profile in ("t2can", "p4can") else "t2can"
+    PROFILES = ("t2can", "p4can", "3can", "off")
+
+    def __init__(self, profile: str = "3can") -> None:
+        self.profile = profile if profile in self.PROFILES else "3can"
         self.running = True
         self.ap = 5
         self.hands = 0
@@ -242,21 +253,30 @@ class SimVehicle:
         self.counter145 = (self.counter145 + 1) & 0x0F
         self.counter118 = (self.counter118 + 1) & 0x0F
         self.counter370 = (self.counter370 + 1) & 0x0F
+        if not self.running or self.profile == "off":
+            return []
         out: List[Tuple[str, int, bytes]] = []
+        # 三路都打：A=CHASSIS，B=BODY/VEH，C=PARTY。
+        # 各路的 ID 集合刻意不重叠，台架自检才能靠"某路出现别路 ID"判串线。
         out.append(("A", 0x399, self.build_399()))
         out.append(("A", 0x39B, self.build_39B()))
         if self.tick % 5 == 0:
             out.append(("A", 0x389, self.build_389()))
-        if self.profile == "t2can":
+        if self.profile in ("t2can", "3can"):
             out.append(("C", 0x370, self.build_370()))
             if self.tick % 5 == 0:
                 out.append(("C", 0x257, self.build_257()))
             if self.tick % 10 == 0:
                 out.append(("C", 0x2B9, self.build_2B9()))
                 out.append(("C", 0x145, self.build_145()))
-        if self.tick % 10 == 0:
+        if self.profile == "3can":
             out.append(("B", 0x118, self.build_118()))
-            out.append(("B", 0x145, self.build_145()))
+            if self.tick % 4 == 0:
+                out.append(("B", 0x145, self.build_145()))
+        if self.tick % 10 == 0:
+            if self.profile != "3can":
+                out.append(("B", 0x118, self.build_118()))
+                out.append(("B", 0x145, self.build_145()))
             out.append(("B", 0x3E9, self.build_zero(0x3E9)))
             out.append(("B", 0x3F5, self.build_zero(0x3F5)))
             out.append(("B", 0x2E1, self.build_zero(0x2E1)))
@@ -264,24 +284,30 @@ class SimVehicle:
         return out
 
     def period_s(self) -> float:
-        return 0.020 if self.profile == "t2can" else 0.010
+        if self.profile == "p4can":
+            return 0.010
+        return 0.020
 
     def status(self, session: int, seq: int, uptime_ms: int) -> Dict[str, Any]:
-        def bus(name: str, drv: str) -> Dict[str, Any]:
-            return {"bus": name, "drv": drv, "ok": True, "present": True,
+        def bus(name: str, drv: str, ref_hz: int = 0) -> Dict[str, Any]:
+            return {"bus": name, "drv": drv, "ctrl": drv, "ok": True,
+                    "present": True, "enabled": True,
                     "bitrate": 500000, "mode": "normal",
+                    "ref_hz": ref_hz, "one_shot": True,
                     "rx": self.sent + 1200, "tx": 0, "txFail": 0,
                     "rxRate": int(4 / self.period_s() * 0.25), "txRate": 0,
                     "tec": 0, "rec": 0, "eflg": 0, "busOff": 0,
-                    "rxOverrun": 0, "load": 31}
+                    "rxOverrun": 0, "rxNoise": 0, "queueFlush": 0, "load": 31}
 
         return {
             "fw": "C3CAN-Analyzer (sim)", "ver": "1.0.0", "uptime_ms": uptime_ms,
             "session": session, "seq": seq, "free_heap": 182344,
             "min_heap": 150000, "loop_max_us": 3400, "ring_dropped": 0,
             "stream": self.running, "snapshot": False,
-            "buses": [bus("A", "MCP2515-sim"), bus("B", "MCP2515-sim"),
-                      bus("C", "TWAI-sim")],
+            "active_buses": 3, "present_buses": 3,
+            "triple_ready": True, "can_mode": "3can", "mcp_count": 2,
+            "buses": [bus("A", "MCP2515", 8000000), bus("B", "MCP2515", 8000000),
+                      bus("C", "TWAI", 8000000)],
             "sim": {"profile": self.profile, "running": self.running,
                     "sent": self.sent, "ap": self.ap, "hands": self.hands,
                     "torque": self.torque, "speed": self.speed, "gear": self.gear,
@@ -570,7 +596,7 @@ class SimLink(LinkBase):
         super().start()
 
     def set_profile(self, profile: str) -> None:
-        profile = profile if profile in ("off", "t2can", "p4can") else "t2can"
+        profile = profile if profile in SimVehicle.PROFILES else "3can"
         with self._tick_lock:
             self.veh.profile = profile
             self.veh.running = profile != "off"
@@ -706,6 +732,12 @@ class SimLink(LinkBase):
             self._ack("!GW", {"ok": True, "gw": self._gw})
         elif cmd == "!SIM":
             prof = args[0].lower() if args else "off"
+            if prof in ("1",):
+                prof = "t2can"
+            elif prof in ("2",):
+                prof = "p4can"
+            elif prof in ("3",):
+                prof = "3can"
             self.set_profile(prof)
             self._ack("!SIM", {"ok": True, "profile": prof, "running": v.running})
         elif cmd == "!SIMV":
@@ -752,9 +784,91 @@ class SimLink(LinkBase):
                                     "best": 500000})
         elif cmd == "!BENCH":
             sec = int(args[0]) if args and args[0].isdigit() else 20
-            self._ack("!BENCH", {"ok": True, "sec": sec, "profile": "t2can",
-                                 "pass": ["0x39B", "0x293", "0x334"], "fail": [],
-                                 "verdict": "PASS(sim)"})
+            prof = args[1].lower() if len(args) > 1 else v.profile
+            buses = []
+            for name, drv, ref in (("A", "MCP2515", 8000000),
+                                   ("B", "MCP2515", 8000000),
+                                   ("C", "TWAI", 8000000)):
+                buses.append({
+                    "bus": name, "drv": drv, "present": True, "enabled": True,
+                    "ok": True, "bitrate": 500000, "ref_hz": ref,
+                    "loopback": (name != "C"),
+                    "loop_applicable": (name != "C"),
+                    "loop_sent": True, "loop_rx": 1,
+                    "own_id": BENCH_OWN_ID[name], "own_tx": sec * 50,
+                    "rx": sec * 40, "tx": sec * 50, "ids": 5,
+                    "tec": 0, "rec": 0, "ack": True, "ack_unknown": False,
+                    "pass": True, "crosstalk": []})
+            # 模拟后端的报告也要跟固件同构，否则界面上一片空白，看不出字段对不对
+            lines = ["[SIM] 3CAN 自检（离线模拟，非真实硬件）", "",
+                     "--- [1/3] 控制器回环 ---"]
+            for b in buses:
+                if b.get("loop_applicable", True):
+                    lines.append("  BUS %s : %-8s 回环通（模拟）" % (b["bus"], b["drv"]))
+                else:
+                    lines.append("  BUS %s : %-8s 无自环能力(不计入判定)"
+                                 % (b["bus"], b["drv"]))
+            lines.append("")
+            lines.append("--- [2/3] 三路隔离（专属 ID A=0x6A1 B=0x6A2 C=0x6A3）---")
+            for b in buses:
+                lines.append("  BUS %s 专属 0x%03X 发 %lu 次:  无串线"
+                             % (b["bus"], b["own_id"], b["own_tx"]))
+            lines.append("")
+            lines.append("--- [3/3] 流量 + 物理层 ---")
+            for b in buses:
+                lines.append(
+                    "  BUS %s : RX+%lu TX+%lu TEC=%u REC=%u ACK=%s ID数=%lu"
+                    % (b["bus"], b["rx"], b["tx"], b["tec"], b["rec"],
+                       "有应答" if b["ack"] else "无应答", b["ids"]))
+            lines += ["", "--- 判定 ---",
+                      "  [PASS] 三路控制器全部就绪（A/B=MCP2515，C=TWAI）",
+                      "  [PASS] 可自环的控制器回环都通",
+                      "  [PASS] 三路互不串线",
+                      "  [PASS] 三路合计收到 %d 帧" % (sec * 120),
+                      "  结论: 3CAN 台架就绪（模拟数据）"]
+            self._ack("!BENCH", {
+                "ok": True, "sec": sec, "profile": prof,
+                "verdict": "3CAN 台架就绪：三路在位、回环通、无串线、有流量 (sim)",
+                "level": "ok", "active_buses": 3, "triple_pass": True,
+                "crosstalk": 0, "total_rx": sec * 120, "total_tx": sec * 150,
+                "peer_frames": 0, "buses": buses,
+                "text": "\n".join(lines)})
+        elif cmd == "!BUSINFO":
+            self._ack("!BUSINFO", {
+                "ok": True, "active": 3, "mcp_count": 2,
+                "text": "=== 3CAN 拓扑 (sim) ===\n BUS A : MCP2515\n"
+                        " BUS B : MCP2515\n BUS C : TWAI",
+                "buses": [{"bus": "A", "drv": "MCP2515", "present": True,
+                           "enabled": True, "ok": True, "ref_hz": 8000000,
+                           "bitrate": 500000, "mode": "normal"},
+                          {"bus": "B", "drv": "MCP2515", "present": True,
+                           "enabled": True, "ok": True, "ref_hz": 8000000,
+                           "bitrate": 500000, "mode": "normal"},
+                          {"bus": "C", "drv": "TWAI", "present": True,
+                           "enabled": True, "ok": True, "ref_hz": 8000000,
+                           "bitrate": 500000, "mode": "normal"}]})
+        elif cmd == "!LOOP":
+            bus = args[0].upper()[:1] if args else "A"
+            # 与真机一致：TWAI 在本固件里没有自环能力，标成不适用而不是"通过"，
+            # 免得演示时给人"三路都能自环"的错觉。
+            if bus == "C":
+                self._ack("!LOOP", {
+                    "ok": True, "applicable": False, "bus": bus,
+                    "verdict": "no selftest",
+                    "text": "[SIM] BUS C：TWAI 不提供控制器自环（与真机一致）\n"
+                            "用 !PROBE,C 做总线级判读"})
+            else:
+                self._ack("!LOOP", {"ok": True, "applicable": True, "bus": bus,
+                                    "verdict": "ok",
+                                    "text": "[SIM] BUS %s 回环通过（模拟）" % bus})
+        elif cmd == "!XTAL":
+            bus = args[0].upper()[:1] if args else "A"
+            hz = int(args[1]) if len(args) > 1 and args[1].isdigit() else 8000000
+            self._ack("!XTAL", {"ok": True, "bus": bus, "before": hz, "now": hz,
+                                "bitrate": 500000})
+        elif cmd == "!BUSUP":
+            self._ack("!BUSUP", {"ok": True, "active": 3, "bitrate": 500000,
+                                 "text": "[SIM] 三路已重建"})
         elif cmd == "!SNAP":
             act = args[0].lower() if args else "start"
             self._ack("!SNAP", {"ok": True, "act": act, "frames": 512})
@@ -786,14 +900,29 @@ class CanLink:
         self.last_stat: Dict[str, Any] = {}
         self.state_text = "未连接"
         self.connected = False
+        # ---- 3CAN 在线串线监视 ----
+        # 每路专属 ID（与固件 BENCH_OWN_ID 一致）。台架/自检发这些 ID 时，
+        # 若在别的路上收到，就是两路接到了同一条总线。
+        self.watch_own_ids = dict(BENCH_OWN_ID)
+        self.crosstalk: List[Tuple[str, str, int]] = []   # (src_bus, seen_bus, id)
+        self.crosstalk_count = 0
+        self.bus_frames: Dict[str, int] = {b: 0 for b in BUS_LIST}
+        self.bus_tx: Dict[str, int] = {b: 0 for b in BUS_LIST}
 
     # ---- 事件出口（被后端线程调用）----
     def _emit(self, ev: Event) -> None:
         kind = ev[0]
         if kind == "frame":
+            f = ev[1]
             self.frames_seen += 1
-            if ev[1].tx:
+            if f.bus in self.bus_frames:
+                self.bus_frames[f.bus] += 1
+            if f.tx:
                 self.tx_frames += 1
+                if f.bus in self.bus_tx:
+                    self.bus_tx[f.bus] += 1
+            else:
+                self._check_crosstalk(f)
         elif kind == "err":
             self.err_events += 1
         elif kind == "stat":
@@ -806,13 +935,50 @@ class CanLink:
         except queue.Full:
             self.dropped += 1
 
+    def _check_crosstalk(self, f) -> None:
+        """收到帧时判串线：某路的专属 ID 出现在另一条路上。"""
+        for src_bus, own in self.watch_own_ids.items():
+            if f.can_id != own or f.bus == src_bus:
+                continue
+            self.crosstalk_count += 1
+            if len(self.crosstalk) < 200:
+                self.crosstalk.append((src_bus, f.bus, own))
+            return
+
+    def reset_counters(self) -> None:
+        self.frames_seen = 0
+        self.tx_frames = 0
+        self.err_events = 0
+        self.crosstalk.clear()
+        self.crosstalk_count = 0
+        for b in BUS_LIST:
+            self.bus_frames[b] = 0
+            self.bus_tx[b] = 0
+
+    def bus_online(self) -> List[str]:
+        """从最近一次 @STAT 判断哪几路真的在位且启用。"""
+        out: List[str] = []
+        for b in (self.last_stat or {}).get("buses", []) or []:
+            name = str(b.get("bus", "?"))[:1].upper()
+            if b.get("enabled", True) and b.get("ok", True) and b.get("present", True):
+                out.append(name)
+        return out
+
+    def can_mode(self) -> str:
+        """'3can' / '2can' / '1can' / '-'，供 UI 顶栏显示。"""
+        st = self.last_stat or {}
+        if st.get("can_mode"):
+            return str(st["can_mode"])
+        n = len(self.bus_online())
+        return "3can" if n >= 3 else ("2can" if n == 2 else ("1can" if n == 1 else "-"))
+
     # ---- 连接管理 ----
     def _swap(self, backend: LinkBase) -> None:
         self.close()
         self.backend = backend
         backend.start()
 
-    def open_sim(self, profile: str = "t2can") -> None:
+    def open_sim(self, profile: str = "3can") -> None:
         self._swap(SimLink(self._emit, profile))
 
     def open_serial(self, port: str, baud: int = DEFAULT_BAUD,
@@ -856,6 +1022,24 @@ class CanLink:
         if rtr:
             parts.append("rtr")
         return self.send_cmd(",".join(parts))
+
+    def send_loop(self, bus: str) -> bool:
+        """单路控制器回环自检。"""
+        return self.send_cmd("!LOOP,%s" % bus.upper()[:1])
+
+    def send_businfo(self) -> bool:
+        return self.send_cmd("!BUSINFO")
+
+    def send_busup(self, bitrate: Optional[int] = None) -> bool:
+        if bitrate:
+            return self.send_cmd("!BUSUP,%d" % int(bitrate))
+        return self.send_cmd("!BUSUP")
+
+    def send_xtal(self, bus: str, hz: int) -> bool:
+        return self.send_cmd("!XTAL,%s,%d" % (bus.upper()[:1], int(hz)))
+
+    def send_bench3(self, sec: int = 20, profile: str = "3can") -> bool:
+        return self.send_cmd("!BENCH,%d,%s" % (int(sec), profile))
 
     def sim_set(self, **kwargs: float) -> None:
         if not kwargs:
@@ -963,8 +1147,26 @@ class HttpApi:
     def autobaud(self, bus: str) -> Any:
         return self._req("/api/autobaud", {"bus": bus})
 
-    def bench(self, sec: int = 20, profile: str = "t2can") -> Any:
-        return self._req("/api/bench", {"sec": sec, "profile": profile})
+    def bench(self, sec: int = 20, profile: str = "3can") -> Any:
+        # 3CAN 全量自检耗时 = sec 秒（回环+隔离+流量），超时要放宽
+        old = self.timeout
+        self.timeout = max(old, float(sec) + 8.0)
+        try:
+            return self._req("/api/bench", {"sec": sec, "profile": profile})
+        finally:
+            self.timeout = old
+
+    def businfo(self) -> Any:
+        return self._req("/api/businfo")
+
+    def loop(self, bus: str) -> Any:
+        return self._req("/api/loop", {"bus": bus})
+
+    def xtal(self, bus: str, hz: int) -> Any:
+        return self._req("/api/xtal", {"bus": bus, "hz": int(hz)})
+
+    def busup(self, bitrate: int = 500000) -> Any:
+        return self._req("/api/busup", {"bitrate": int(bitrate)})
 
     def snapshot(self, act: str) -> Any:
         return self._req("/api/snapshot", {"act": act})
@@ -976,7 +1178,7 @@ class HttpApi:
         return self._req("/api/reset", {})
 
 
-def demo_frames(count: int = 600, profile: str = "t2can") -> List[DataFrame]:
+def demo_frames(count: int = 600, profile: str = "3can") -> List[DataFrame]:
     """离线演示/自检用：从模拟车辆批量生成连续帧（20ms 一个周期）。"""
     veh = SimVehicle(profile)
     out: List[DataFrame] = []

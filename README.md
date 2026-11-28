@@ -37,11 +37,14 @@ ESP32-C3 三路 CAN **协议分析仪**，专门针对**特斯拉**总线调试�
 板载 MCP2515 片数在 `firmware/C3CANAnalyzer/cfg.h` 一处配置：
 
 ```c
-#define MCP_COUNT 1      // 1 = 单 MCP（A + C 两路）  2 = 双 MCP（A + B + C 三路）
+#define MCP_COUNT 2      // 2 = 双 MCP（A + B + C 三路，当前配置）  1 = 单 MCP（A + C 两路）
 ```
 
-- `MCP_COUNT 1` 时，启动会用 `presentProbe()` 真检测 BUS B 是否装片：
-  没装就自动 `enabled=false`，**不采集、不发送、不产错误**，也不会刷伪帧。
+**当前是 3CAN**：板载 MCP2515（A）+ 新购 MCP2515 模块（B）+ 原生 TWAI + 新购收发器（C）。
+
+- `MCP_COUNT 2` 时启动会把两片都拉起来；某片不在位只影响那一路，其余照常工作。
+- 冷启动时 5V 模块可能比 MCU 慢半拍，`busBringUpAll()` 会自动重试 4 次 × 45ms；
+  仍不在位就 `!BUSUP` 手动重建一次再判断。
 - 运行期可随时覆盖：`!BUS,B,on` / `!BUS,B,off`，网页「配置 → 通道开关」也有勾选框。
 - 打开时会自动重新 `begin()`，不需要复位。
 
@@ -66,33 +69,52 @@ ESP32-C3 三路 CAN **协议分析仪**，专门针对**特斯拉**总线调试�
 
 ### 2.3 关键硬件事实（沿用同批 CAN 工程结论）
 
-- **MCP2515 晶振必须是 8MHz**。`cfg.h` 里 `MCP_FOSC` 写错会跑成半速，通信全废。
+- **MCP2515 晶振要与宏一致**。现在两片各有一套：`MCP_FOSC_A` / `MCP_FOSC_B`。
+  市售模块 8MHz 与 16MHz 外观一致，配错会跑成半速或双速 —— 而 SPI、回环全都显示正常，
+  只有上总线才异常，极难发现。运行期可用 `!XTAL,B,16000000` 现场改正。
 - **收发器 TJA1015 是 5V 器件**，VCC 接 5V；5V 模块 + 3.3V GPIO 存在门限临界（VIH=3.5V vs 输出 3.3V），
   MISO/INT 有 5V 回灌风险 —— 建议 MISO 串 1kΩ、INT 不接（本工程默认纯轮询，不开中断）。
 - **MCP2515 模块无 RST 引脚**，复位走 SPI 指令 `0xC0`（驱动已实现，不占 GPIO）。
 - **模块无 CLKOUT**，无法直接测晶振频率；只能靠通信是否成功反推。
 - **整条总线终端电阻合计应为 60Ω**（两端各 120Ω）。
 
-### 2.4 台架拓扑（测试 T2CAN 双路固件）
+### 2.4 台架拓扑（3CAN：三条独立双绞线）
 
 ```
-┌──────────────┐   BUS A (MCP2515)   ┌──────────────┐
-│ C3CAN-       │◄───────────────────►│ T2CAN CAN A  │  BODY：0x399 AP 门 / 0x39B TSL9 源
-│ Analyzer     │                     │ (MCP2515)    │
-│              │   BUS C (TWAI)      │              │
-│              │◄───────────────────►│ T2CAN CAN B  │  PARTY：0x370 EPAS 扭矩 / 0x257 车速
-│              │                     │ (TWAI)       │
-│              │   BUS B (MCP2515)   └──────────────┘
-│              │◄───────────────────► 真车 CHASSIS 或备用
-└──────────────┘
+┌──────────────┐  BUS A  MCP2515#1  ┌──────────────┐
+│ C3CAN-       │◄──────────────────►│ CHASSIS      │ 0x399 AP 门 / 0x39B TSL9 源 / 0x389
+│ Analyzer     │                    │ (T2CAN CAN A)│
+│  3CAN        │  BUS B  MCP2515#2  │              │
+│              │◄──────────────────►│ BODY / VEH   │ 0x118 挡位 / 0x3E9 转向灯 / 0x3F5 / 0x2E1
+│              │                    │              │
+│              │  BUS C  TWAI       │              │
+│              │◄──────────────────►│ PARTY        │ 0x370 EPAS 扭矩 / 0x257 车速 / 0x2B9
+└──────────────┘                    └──────────────┘
 ```
+
+**三路不能并到同一条线上**：并线后每路都能收帧、ACK 也会被自己人应答，看起来完全正常。
+`!BENCH` 的第 2 阶段（三路隔离）用专属 ID（A=0x6A1 / B=0x6A2 / C=0x6A3）专门抓这个。
+
+### 2.5 三路验收（上电后按顺序做）
+
+| 步 | 命令 | 通过标准 |
+|---|---|---|
+| 1 | `!BUSINFO` | A/B/C 都 `present=1 enabled=1 ok=1` |
+| 2 | `!LOOP,A` / `!LOOP,B` | 回环通（B 是 16MHz 模块时先 `!XTAL,B,16000000`） |
+| 3 | `!LOOP,C` | 显示「该控制器无自环能力」= 正常，跳过（见下） |
+| 4 | `!BENCH,20,3can` | 没有 `[FAIL]`，`crosstalk=0` |
+
+> **为什么 C 路没有回环结果**：ESP32-C3 的 TWAI 在本固件里取不到自发自收的帧
+> （self-test 位已置、发送返回成功，但发送队列不推进、接收缓冲恒空）。
+> 这是控制器层面的行为，不是接线问题。C 路标 `loop_applicable=false`，**不计入 PASS/FAIL**；
+> C 路请用 `!PROBE,C` 的帧数 / TEC / REC 判读。
 
 **为什么 BUS C 用原生 TWAI**：T2CAN 的 CAN B 本来就是 ESP32-S3 的 TWAI，用原生控制器对原生控制器，
 时序与错误行为最接近真车，且不占用 SPI 带宽。C3 的 TWAI 需要外部收发器，不能直接接总线。
 
-> **单 MCP 配置下的台架连法**：分析仪 BUS A（MCP）↔ T2CAN CAN A；
-> 分析仪 BUS C（TWAI）↔ T2CAN CAN B，但 C3 侧必须先接一个收发器（TJA1050/TJA1051）。
-> 只接了 MCP 的话，BUS C 只能验证「控制器工作」，验证不了线上波形。
+> **3CAN 台架连法**：分析仪 BUS A（板载 MCP）↔ T2CAN CAN A；
+> BUS B（新模块 MCP）↔ T2CAN CAN B 或真车 BODY；BUS C（TWAI + 收发器）↔ PARTY。
+> 三条线各自独立、各自 60Ω 终端、单点共地。
 
 ---
 
@@ -143,6 +165,7 @@ python -m pip install -r requirements.txt
 python main.py                     # 打开 GUI
 python main.py --port COM17        # 直连
 python selftest.py                 # 147 项无硬件自检
+python main.py --sim               # 离线 3CAN 模拟（三路都有帧）
 ```
 
 **重新打包 exe**（改过 pc/ 之后）

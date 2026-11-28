@@ -227,6 +227,7 @@ static void hSim() {
     if (p == "off") simStop();
     else if (p == "t2can") simStart(SIM_T2CAN);
     else if (p == "p4can") simStart(SIM_P4CAN);
+    else if (p == "3can") simStart(SIM_3CAN);
   }
   if (d["act"].is<int>()) {
     int a = d["act"].as<int>();
@@ -293,6 +294,8 @@ static void hAutobaud() {
   sendJson(200, s);
 }
 
+// 3CAN 台架自检：整段（回环 + 隔离 + 流量），耗时可到 seconds*1000ms，
+// 网页端要放宽超时（建议 >= sec+5s）
 static void hBench() {
   JsonDocument d;
   bodyJson(d);
@@ -301,25 +304,77 @@ static void hBench() {
   String p = d["profile"] | "t2can";
   p.toLowerCase();
   if (p == "p4can") prof = SIM_P4CAN;
+  else if (p == "3can") prof = SIM_3CAN;
   else if (p == "off") prof = SIM_OFF;
   BenchInfo bi;
-  String txt = benchRun(sec, prof, &bi);
+  String txt = benchRun3(sec, prof, &bi);
+  sendJson(200, benchJson(bi, txt));
+}
+
+static void hBusInfo() {
   JsonDocument o;
-  o["text"] = txt;
-  o["verdict"] = bi.verdict;
-  o["level"] = bi.level;
-  JsonObject rx = o["rx"].to<JsonObject>();
-  rx["A"] = bi.rxA; rx["B"] = bi.rxB; rx["C"] = bi.rxC;
-  JsonObject hh = o["hits"].to<JsonObject>();
-  hh["39B"] = bi.hit39B; hh["293"] = bi.hit293; hh["334"] = bi.hit334;
-  hh["249"] = bi.hit249; hh["3FD"] = bi.hit3FD; hh["other"] = bi.hitOther;
-  JsonArray pass = o["pass"].to<JsonArray>();
-  JsonArray fail = o["fail"].to<JsonArray>();
-  if (bi.pass39B) pass.add("0x39B"); else fail.add("0x39B");
-  if (bi.pass293) pass.add("0x293"); else fail.add("0x293");
-  if (bi.pass334) pass.add("0x334"); else fail.add("0x334");
-  if (bi.pass249) pass.add("0x249"); else fail.add("0x249");
-  if (bi.pass3FD) pass.add("0x3FD"); else fail.add("0x3FD");
+  o["text"] = topologyText();
+  o["active"] = busCountActive();
+  o["mcp_count"] = MCP_COUNT;
+  JsonArray arr = o["buses"].to<JsonArray>();
+  for (int i = 0; i < 3; i++) {
+    CanBus *b = gBus[i];
+    JsonObject e = arr.add<JsonObject>();
+    e["bus"] = busName((uint8_t)i);
+    e["drv"] = b ? b->driverName() : "none";
+    e["present"] = b ? b->present : false;
+    e["enabled"] = b ? b->enabled : false;
+    e["ok"] = b ? b->ok : false;
+    e["ref_hz"] = b ? b->refClockHz() : 0;
+    e["bitrate"] = b ? b->bitrate : 0;
+    e["mode"] = b ? modeName(b->mode) : "-";
+  }
+  String s;
+  serializeJson(o, s);
+  sendJson(200, s);
+}
+
+// 现场改正 MCP 晶振（第二片常是 16MHz）
+static void hXtal() {
+  JsonDocument d;
+  if (!bodyJson(d)) { sendJson(400, "{\"ok\":false}"); return; }
+  uint8_t bus = busArg(d);
+  if (bus > 2) { sendJson(400, "{\"ok\":false,\"err\":\"bad bus\"}"); return; }
+  uint32_t hz = d["hz"] | 8000000;
+  bool ok = gBus[bus] && gBus[bus]->setRefClock(hz);
+  sendJson(200, String("{\"ok\":") + (ok ? "true" : "false") + ",\"bus\":\"" +
+                   busName(bus) + "\",\"ref_hz\":" +
+                   (gBus[bus] ? gBus[bus]->refClockHz() : 0) + "}");
+}
+
+// 单路回环
+static void hLoop() {
+  JsonDocument d;
+  bodyJson(d);
+  uint8_t bus = busArg(d);
+  if (bus > 2) { sendJson(400, "{\"ok\":false,\"err\":\"bad bus\"}"); return; }
+  String detail;
+  String verdict = loopbackTest(bus, &detail);
+  JsonDocument o;
+  o["ok"] = (verdict == "ok");
+  o["bus"] = busName(bus);
+  o["verdict"] = verdict;
+  o["text"] = detail;
+  String s;
+  serializeJson(o, s);
+  sendJson(200, s);
+}
+
+// 三路整体重建
+static void hBusUp() {
+  JsonDocument d;
+  bodyJson(d);
+  uint32_t br = d["bitrate"] | DEF_BITRATE;
+  busBringUpAll(br);
+  JsonDocument o;
+  o["text"] = topologyText();
+  o["active"] = busCountActive();
+  o["bitrate"] = br;
   String s;
   serializeJson(o, s);
   sendJson(200, s);
@@ -381,6 +436,11 @@ void webBegin() {
   server.on("/api/probe", HTTP_POST, hProbe);
   server.on("/api/autobaud", HTTP_POST, hAutobaud);
   server.on("/api/bench", HTTP_POST, hBench);
+  server.on("/api/bench3", HTTP_POST, hBench);
+  server.on("/api/businfo", HTTP_GET, hBusInfo);
+  server.on("/api/xtal", HTTP_POST, hXtal);
+  server.on("/api/busup", HTTP_POST, hBusUp);
+  server.on("/api/loop", HTTP_POST, hLoop);
   server.on("/api/snapshot", HTTP_POST, hSnapshot);
   server.on("/api/clear", HTTP_POST, hClear);
   server.on("/api/reset", HTTP_POST, hReset);

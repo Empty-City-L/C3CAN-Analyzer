@@ -32,11 +32,22 @@ public:
   bool cnfVerified = false;
   uint32_t lastRecover = 0;
   bool oneShot = false;
+  // 每片独立的晶振频率：A 是板载原片、B 是新购模块，二者可能不同（8M / 16M）
+  uint32_t fosc = MCP_FOSC_A;
 
-  McpBus(uint8_t cs, uint8_t intp, uint8_t idx)
-      : csPin(cs), intPin(intp), busIdx(idx) {}
+  McpBus(uint8_t cs, uint8_t intp, uint8_t idx, uint32_t osc)
+      : csPin(cs), intPin(intp), busIdx(idx), fosc(osc) {}
 
   const char *driverName() override { return "MCP2515"; }
+  uint32_t refClockHz() override { return fosc; }
+
+  // 现场改正晶振认定值：改完立刻重建 CNF，否则那一路会以错误速率跑
+  bool setRefClock(uint32_t hz) override {
+    if (hz < 1000000UL || hz > 40000000UL) return false;
+    fosc = hz;
+    if (!present) return true;
+    return setBitrate(bitrate);
+  }
 
   // 直接读 TEC/REC 寄存器，绕过 service() 的缓冲回收逻辑，
   // 这样错误计数器能真实累加，判读才有意义。
@@ -113,38 +124,59 @@ public:
   }
 
   bool timingFor(uint32_t br, uint8_t &c1, uint8_t &c2, uint8_t &c3, uint8_t &q, uint8_t &s) {
-    // 8MHz 精确值（与 autowp-mcp2515 一致，与 T2CAN 对端完全对齐）
-    switch (br) {
-      case 1000000: c1=0x00; c2=0x80; c3=0x80; q=8;  s=75; return true;
-      case 500000:  c1=0x00; c2=0x90; c3=0x82; q=16; s=87; return true;
-      case 250000:  c1=0x00; c2=0xB1; c3=0x85; q=16; s=87; return true;
-      case 125000:  c1=0x01; c2=0xB1; c3=0x85; q=16; s=87; return true;
-      case 100000:  c1=0x01; c2=0xB4; c3=0x86; q=20; s=85; return true;
-      case 50000:   c1=0x03; c2=0xB4; c3=0x86; q=20; s=85; return true;
-      default: break;
+    if (fosc == 8000000UL) {
+      // 8MHz 精确值（与 autowp-mcp2515 一致，与 T2CAN 对端完全对齐）
+      switch (br) {
+        case 1000000: c1=0x00; c2=0x80; c3=0x80; q=8;  s=75; return true;
+        case 500000:  c1=0x00; c2=0x90; c3=0x82; q=16; s=87; return true;
+        case 250000:  c1=0x00; c2=0xB1; c3=0x85; q=16; s=87; return true;
+        case 125000:  c1=0x01; c2=0xB1; c3=0x85; q=16; s=87; return true;
+        case 100000:  c1=0x01; c2=0xB4; c3=0x86; q=20; s=85; return true;
+        case 50000:   c1=0x03; c2=0xB4; c3=0x86; q=20; s=85; return true;
+        default: break;
+      }
     }
-    // 通用搜索
+    if (fosc == 16000000UL) {
+      // 16MHz 常见模块（MCP2515+TJA1050 成品板多为 16MHz）
+      switch (br) {
+        case 1000000: c1=0x00; c2=0x80; c3=0x80; q=8;  s=75; return true;
+        case 500000:  c1=0x00; c2=0xF0; c3=0x86; q=8;  s=87; return true;
+        case 250000:  c1=0x01; c2=0xF0; c3=0x86; q=8;  s=87; return true;
+        case 125000:  c1=0x03; c2=0xF0; c3=0x86; q=8;  s=87; return true;
+        case 100000:  c1=0x04; c2=0xB4; c3=0x86; q=20; s=85; return true;
+        case 50000:   c1=0x09; c2=0xB4; c3=0x86; q=20; s=85; return true;
+        default: break;
+      }
+    }
+    // 通用搜索：按本片实际晶振穷举 BRP / TSEG1(prop+PS1) / TSEG2，取采样点最接近 87.5% 的解
+    int bestErr = 1000;
+    uint8_t bc1 = 0, bc2 = 0, bc3 = 0, bq = 0, bs = 0;
     for (int b = 0; b < 64; b++) {
-      double n = (double)MCP_FOSC / (2.0 * (b + 1) * (double)br);
+      double n = (double)fosc / (2.0 * (b + 1) * (double)br);
       int N = (int)(n + 0.5);
       if (N < 8 || N > 25) continue;
       if (fabs(n - N) > 0.02) continue;
-      int ps2 = (int)(N * 0.15 + 0.5);
-      if (ps2 < 2) ps2 = 2;
-      if (ps2 > 8) ps2 = 8;
-      int tseg1 = N - 1 - ps2;
-      if (tseg1 < 2 || tseg1 > 16) continue;
-      int prop = tseg1 - 1; if (prop > 8) prop = 8;
-      int ps1 = tseg1 - prop;
-      if (ps1 < 1 || ps1 > 8) continue;
-      c1 = (uint8_t)(b & 0x3F);
-      c2 = (uint8_t)(0x80 | ((ps1 - 1) << 3) | (prop - 1));
-      c3 = (uint8_t)(ps2 - 1);
-      q = (uint8_t)N;
-      s = (uint8_t)(((1 + prop + ps1) * 100) / N);
-      return true;
+      for (int ps2 = 2; ps2 <= 8; ps2++) {
+        int tseg1 = N - 1 - ps2;
+        if (tseg1 < 2 || tseg1 > 16) continue;
+        for (int prop = 1; prop <= 8; prop++) {
+          int ps1 = tseg1 - prop;
+          if (ps1 < 1 || ps1 > 8) continue;
+          int sample = ((1 + prop + ps1) * 1000) / N;   // 千分比采样点
+          int err = abs(sample - 875);
+          if (err >= bestErr) continue;
+          bestErr = err;
+          bc1 = (uint8_t)(b & 0x3F);
+          bc2 = (uint8_t)(0x80 | ((ps1 - 1) << 3) | (prop - 1));
+          bc3 = (uint8_t)(ps2 - 1);
+          bq = (uint8_t)N;
+          bs = (uint8_t)(sample / 10);
+        }
+      }
     }
-    return false;
+    if (bestErr >= 1000) return false;
+    c1 = bc1; c2 = bc2; c3 = bc3; q = bq; s = bs;
+    return true;
   }
 
   bool setModeReg(uint8_t m) {
@@ -272,8 +304,10 @@ public:
       wr(R_CNF3, cnf3); wr(R_CNF2, cnf2); wr(R_CNF1, cnf1);
       // 2) CONFIG 下配置接收缓冲与滤波器
       if (m == BUSMODE_LOOPBACK) {
-        wr(R_RXB0CTRL, 0x40);   // RXM=10 只收自己发的（自环测试）
-        wr(R_RXB1CTRL, 0x40);
+        // 回环模式下 TX 内部接到 RX，收到的就是自己刚发的那帧。
+        // RXM 必须设成 11（关掉掩码/滤波），否则会被"默认全 0 的掩码"意外滤掉。
+        wr(R_RXB0CTRL, 0x64);   // RXM=11 全收 + BUKT
+        wr(R_RXB1CTRL, 0x60);
       } else {
         wr(R_RXB0CTRL, 0x64);   // RXM=11 全收 + BUKT 溢出滚动
         wr(R_RXB1CTRL, 0x60);
@@ -561,7 +595,16 @@ public:
     out += String((int)csPin);
     out += "  present=";
     out += present ? "1" : "0";
-    out += "\n";
+    out += "  xtal=";
+    out += String((unsigned long)(fosc / 1000UL));
+    out += "kHz";
+    out += "  bitrate=";
+    out += String((unsigned long)bitrate);
+    out += "  tq=";
+    out += String((int)tq);
+    out += " sp=";
+    out += String((int)sp);
+    out += "%\n";
     snprintf(b, sizeof(b), "  CANSTAT=0x%02X CANCTRL=0x%02X EFLG=0x%02X TEC=%u REC=%u\n",
              rd(R_CANSTAT), rd(R_CANCTRL), rd(R_EFLG), rd(R_TEC), rd(R_REC));
     out += b;
@@ -592,6 +635,59 @@ public:
       out += b;
     }
     snprintf(b, sizeof(b), "  RXB0CTRL=0x%02X RXB1CTRL=0x%02X\n", rd(R_RXB0CTRL), rd(R_RXB1CTRL));
+    out += b;
+  }
+
+  // 回环只用原始模式切换，不碰 setMode（它会在 CONFIG 里重写 RXB 与 CNF）。
+  // 反之前一版用 setMode(LOOPBACK) 会把 CNF 重写一遍，导致自检后那一路配置错乱。
+  bool beginSelfTest() override {
+    if (!present) return false;
+    // 实测：上电后第一次切 loopback 经常"写进去但没生效"（CANSTAT 仍读回 0=normal），
+    // 于是帧按普通模式发出去、没人 ACK、RX 永远空 → 误报"回环不通"。
+    // 这里必须校验 CANSTAT 的 native 模式位，没生效就重来几次。
+    for (uint8_t attempt = 0; attempt < 5; attempt++) {
+      if (!setModeRaw(4)) { delay(2); continue; }     // CONFIG
+      wr(R_RXB0CTRL, 0x64);                           // RXM=11 全收（回环帧不能被掩码吃掉）
+      wr(R_RXB1CTRL, 0x60);
+      wr(R_CANINTF, 0x00);
+      wr(R_EFLG, 0x00);
+      wr(R_CANINTE, 0x00);
+      for (uint8_t i = 0; i < 3; i++) wr(R_TXB0CTRL + i * 0x10, 0x00);
+      setModeRaw(2);                                  // 2 = loopback
+      delay(2);
+      if (((rd(R_CANSTAT) & 0xE0) >> 5) == 2) return true;
+      delay(6);
+    }
+    return false;
+  }
+  // MCP 的 loopback 是硬件回环：普通发送即可在 RX 收到，不需要特殊路径
+  bool selfLoopFrame(uint32_t id, const uint8_t *data, uint8_t dlc) override {
+    return send(id, dlc, data, false, false);
+  }
+
+  void endSelfTest() override {
+    if (!present) return;
+    if (!setModeRaw(4)) return;
+    wr(R_RXB0CTRL, 0x64);
+    wr(R_RXB1CTRL, 0x60);
+    wr(R_CANINTF, 0x00);
+    wr(R_EFLG, 0x00);
+    for (uint8_t i = 0; i < 3; i++) wr(R_TXB0CTRL + i * 0x10, 0x00);
+    setModeRaw(0);             // 回 normal
+  }
+
+  void selfTestInfo(String &out) override {
+    char b[220];
+    // 不要在非 CONFIG 模式下读 CNF1/2/3 —— 本批芯片在那里返回的是假值（见 dumpRegs 注释），
+    // 用它判"配置丢了"会误报。这里只报确实可信的：模式、CANCTRL、接收控制、错误计数。
+    uint8_t stat = rd(R_CANSTAT);
+    snprintf(b, sizeof(b),
+             "  MCP2515 mode=%s CANSTAT=0x%02X(native=%u) CANCTRL=0x%02X RXB0CTRL=0x%02X "
+             "RXB1CTRL=0x%02X CANINTF=0x%02X EFLG=0x%02X TXBCTRL=%02X/%02X/%02X TEC=%u REC=%u\n",
+             modeName(mode), stat, (unsigned)((stat & 0xE0) >> 5), rd(R_CANCTRL),
+             rd(R_RXB0CTRL), rd(R_RXB1CTRL), rd(R_CANINTF), rd(R_EFLG),
+             rd(R_TXB0CTRL), rd((uint8_t)(R_TXB0CTRL + 0x10)),
+             rd((uint8_t)(R_TXB0CTRL + 0x20)), rd(R_TEC), rd(R_REC));
     out += b;
   }
 
@@ -634,12 +730,15 @@ public:
 };
 
 // ---------------- 注册 ----------------
-static McpBus sBusA(PIN_CS_A, PIN_INT_A, 0);
-static McpBus sBusB(PIN_CS_B, PIN_INT_B, 1);
+// 两片各自带晶振配置：A=板载原片 8MHz，B=新购模块（见 cfg.h 的 MCP_FOSC_B）
+static McpBus sBusA(PIN_CS_A, PIN_INT_A, 0, MCP_FOSC_A);
+static McpBus sBusB(PIN_CS_B, PIN_INT_B, 1, MCP_FOSC_B);
 
 void busRegisterMcp() {
   gBus[0] = &sBusA;
   gBus[1] = &sBusB;
 }
 
+// 拓扑判定：真的装了第二片才开 BUS B。
+// 探测用独立的 presentProbe()（复位 + 读 CANSTAT），不会破坏已跑起来的那一路。
 bool busProbeSecondChip() { return sBusB.presentProbe(); }

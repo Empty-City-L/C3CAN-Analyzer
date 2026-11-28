@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import unittest
 from pathlib import Path
 
@@ -186,6 +187,205 @@ class TestBitHelpers(unittest.TestCase):
         self.assertEqual(self.get_le(bytes(b), 0, 4), 0xF)
         self.assertEqual(self.get_le(bytes(b), 42, 4), 0xF)
         self.assertEqual(self.get_le(bytes(b), 52, 4), 0xF)
+
+
+class TestThreeCan(unittest.TestCase):
+    """3CAN 契约：三路拓扑、专属 ID 一致性、新命令、新路由、新 JSON 字段。"""
+
+    def setUp(self):
+        self.cmd = read(FW / "cmd.cpp")
+        self.bus = read(FW / "bus_core.cpp")
+        self.mcp = read(FW / "bus_mcp.cpp")
+        self.app = read(FW / "app.cpp")
+        self.web = read(FW / "web.cpp")
+        self.cfg = read(FW / "cfg.h")
+        self.doc = read(DOC)
+        self.app_h = read(FW / "app.h")
+        self.canlink = read(PC / "canlink.py")
+
+    # ---- 编译期拓扑 ----
+    def test_mcp_count_is_two(self):
+        self.assertRegex(self.cfg, r"#define\s+MCP_COUNT\s+2",
+                         "3CAN 要求 MCP_COUNT=2（板载 + 新购模块）")
+
+    def test_per_chip_crystal(self):
+        self.assertIn("MCP_FOSC_A", self.cfg)
+        self.assertIn("MCP_FOSC_B", self.cfg)
+        self.assertIn("MCP_FOSC_B 8000000UL", self.cfg)
+        # 两片实例必须各自带上自己的晶振
+        self.assertIn("McpBus sBusA(PIN_CS_A, PIN_INT_A, 0, MCP_FOSC_A)", self.mcp)
+        self.assertIn("McpBus sBusB(PIN_CS_B, PIN_INT_B, 1, MCP_FOSC_B)", self.mcp)
+        # 位时序必须按本片晶振算，不能写死 8MHz
+        self.assertIn("timingFor(uint32_t br", self.mcp)
+        self.assertIn("(double)fosc", self.mcp)
+        self.assertNotIn("(double)MCP_FOSC /", self.mcp)
+
+    def test_sixteen_mhz_table(self):
+        """16MHz 模块的 500k 必须落在 8 分频/87.5% 采样，写错就跑半速。"""
+        self.assertIn("case 500000:  c1=0x00; c2=0xF0; c3=0x86; q=8;  s=87;", self.mcp)
+
+    def test_bringup_all_three(self):
+        self.assertIn("void busBringUpAll(uint32_t bitrate)", self.bus)
+        self.assertIn("busBringUpAll(DEF_BITRATE)", read(FW / "app_tx.cpp"))
+        self.assertIn("busCountActive()", self.bus)
+
+    # ---- 三路专属 ID 一致性 ----
+    def test_bench_own_id_matches_host(self):
+        for hexid, bus in (("0x6A1", "A"), ("0x6A2", "B"), ("0x6A3", "C")):
+            self.assertIn(hexid, self.cmd, "固件 BENCH_OWN_ID 缺 " + hexid)
+            self.assertIn(hexid, self.canlink, "上位机 BENCH_OWN_ID 缺 " + hexid)
+        self.assertIn("BENCH_OWN_ID[3] = {0x6A1, 0x6A2, 0x6A3}", self.cmd)
+        self.assertIn('BENCH_OWN_ID = {"A": 0x6A1, "B": 0x6A2, "C": 0x6A3}', self.canlink)
+
+    def test_bench_three_stage(self):
+        """自检必须是三段式：回环、隔离、流量 —— 少一段就测不出新装的坏路。"""
+        self.assertIn("benchLoopback", self.cmd)
+        self.assertIn("benchIsolation", self.cmd)
+        self.assertIn("benchRun3", self.cmd)
+        self.assertIn("crosstalk", self.cmd)
+        self.assertIn("triple_pass", self.cmd)
+
+    def test_bench_json_has_per_bus(self):
+        for key in ('o["loopback"]', 'o["own_id"]', 'o["crosstalk"]', 'o["ack"]',
+                    'o["ref_hz"]', 'o["pass"]'):
+            self.assertIn(key, self.cmd, "bench 每路对象缺字段 " + key)
+        for key in ('doc["active_buses"]', 'doc["triple_pass"]',
+                    'doc["crosstalk"]', 'doc["peer_frames"]'):
+            self.assertIn(key, self.cmd, "bench 顶层缺字段 " + key)
+
+    # ---- 命令 ----
+    def test_new_commands_documented(self):
+        for c in ("!BUSINFO", "!BUSUP", "!LOOP", "!XTAL", "!BENCH"):
+            self.assertIn(c, self.cmd, c + " 未实现")
+            self.assertIn(c, self.doc, c + " 未写入 PROTOCOL.md")
+
+    def test_loop_command(self):
+        self.assertIn('if (cmd == "!LOOP")', self.cmd)
+        self.assertIn("String loopbackTest(uint8_t bus, String *detail = nullptr)",
+                      self.app_h)
+
+    def test_sim_3can_profile(self):
+        self.assertIn("SIM_3CAN", read(FW / "sim.h"))
+        self.assertIn('case SIM_3CAN:  return "3can";', read(FW / "sim.cpp"))
+        self.assertIn("3can", self.cmd)
+        self.assertIn("3can", self.canlink)
+
+    # ---- 状态字段 ----
+    def test_status_three_can_fields(self):
+        for key in ('doc["triple_ready"]', 'doc["can_mode"]', 'doc["present_buses"]'):
+            self.assertIn(key, self.app, "status 缺字段 " + key)
+        for key in ('o["ref_hz"]', 'o["one_shot"]'):
+            self.assertIn(key, self.app, "bus 对象缺字段 " + key)
+
+    def test_http_routes_3can(self):
+        for route in ("/api/businfo", "/api/loop", "/api/xtal", "/api/busup"):
+            self.assertIn(route, self.web, "路由 " + route + " 未注册")
+            self.assertIn(route, self.doc, "路由 " + route + " 未写入 PROTOCOL.md")
+
+
+class TestHostThreeCan(unittest.TestCase):
+    """上位机侧：3CAN 页、串线监视、命令封装。"""
+
+    def setUp(self):
+        sys.path.insert(0, str(PC))
+
+    def test_files_exist(self):
+        self.assertTrue((PC / "ui_3can.py").is_file())
+        self.assertTrue((PC / "main.py").is_file())
+
+    def test_benchl_own_id_single_source(self):
+        import importlib
+        canlink = importlib.import_module("canlink")
+        self.assertEqual(canlink.BENCH_OWN_ID, {"A": 0x6A1, "B": 0x6A2, "C": 0x6A3})
+
+    def test_crosstalk_monitor(self):
+        import importlib
+        canlink = importlib.import_module("canlink")
+        frames = importlib.import_module("frames")
+        link = canlink.CanLink()
+        link._emit(("frame", frames.DataFrame(t_us=1, bus="A", can_id=0x6A1,
+                                              dlc=8, data=bytes(8))))
+        self.assertEqual(link.crosstalk_count, 0, "本路自己的专属 ID 不算串线")
+        link._emit(("frame", frames.DataFrame(t_us=2, bus="C", can_id=0x6A1,
+                                              dlc=8, data=bytes(8))))
+        self.assertEqual(link.crosstalk_count, 1)
+        self.assertEqual(link.crosstalk[0], ("A", "C", 0x6A1))
+
+    def test_sim_vehicle_three_buses(self):
+        import importlib
+        canlink = importlib.import_module("canlink")
+        veh = canlink.SimVehicle("3can")
+        buses = set()
+        ids = set()
+        for _ in range(30):
+            for bus, cid, _data in veh.tick_frames():
+                buses.add(bus)
+                ids.add(cid)
+        self.assertEqual(buses, {"A", "B", "C"}, "3can 档案必须三路都有帧")
+        self.assertTrue({0x399, 0x370, 0x118} <= ids)
+
+    def test_can_mode_helper(self):
+        import importlib
+        canlink = importlib.import_module("canlink")
+        link = canlink.CanLink()
+        self.assertEqual(link.can_mode(), "-")
+        link.last_stat = {"buses": [
+            {"bus": "A", "ok": True, "present": True, "enabled": True},
+            {"bus": "B", "ok": True, "present": True, "enabled": True},
+            {"bus": "C", "ok": True, "present": True, "enabled": True}]}
+        self.assertEqual(link.can_mode(), "3can")
+        self.assertEqual(link.bus_online(), ["A", "B", "C"])
+
+    def test_command_helpers(self):
+        import importlib
+        canlink = importlib.import_module("canlink")
+        link = canlink.CanLink()
+        sent: list = []
+        link.backend = type("B", (), {
+            "name": "stub", "write_line": lambda self, s: sent.append(s.strip()),
+            "stop": lambda self: None})()
+        link.send_loop("b")
+        link.send_xtal("B", 16000000)
+        link.send_busup()
+        link.send_bench3(20, "3can")
+        self.assertIn("!LOOP,B", sent)
+        self.assertIn("!XTAL,B,16000000", sent)
+        self.assertIn("!BUSUP", sent)
+        self.assertIn("!BENCH,20,3can", sent)
+
+
+class TestSelfTestHonesty(unittest.TestCase):
+    """自检不能撒谎：拿不到结果的项必须标成不适用，不能报 FAIL。"""
+
+    def setUp(self):
+        self.cmd = read(FW / "cmd.cpp")
+        self.app_h = read(FW / "app.h")
+
+    def test_loop_applicable_flag(self):
+        self.assertIn("loopApplicable", self.app_h)
+        self.assertIn("loopApplicable", self.cmd)
+        self.assertIn('o["loop_applicable"]', self.cmd)
+
+    def test_twai_no_selftest_is_not_failure(self):
+        # TWAI 在本板取不到自环帧：必须走 "no selftest" 分支，ok 仍为 true
+        self.assertIn('return "no selftest"', self.cmd)
+        self.assertIn('verdict != "no selftest"', self.cmd)
+
+    def test_pass_ignores_inapplicable(self):
+        self.assertIn("(b.loopApplicable ? b.loopEcho : true)", self.cmd)
+
+    def test_ack_tristate(self):
+        self.assertIn("ackUnknown", self.app_h)
+        self.assertIn('o["ack_unknown"]', self.cmd)
+        self.assertIn("空台架", self.cmd)
+
+    def test_bench_feeds_simulator(self):
+        # 自检期间主循环被占，必须自己喂 simTick，否则流量阶段恒 0 帧
+        self.assertIn("simTick(millis(), simEmit)", self.cmd)
+
+    def test_mcp_loopback_verified(self):
+        # 切 loopback 要校验 CANSTAT，否则上电首次会误报不通
+        self.assertIn("((rd(R_CANSTAT) & 0xE0) >> 5) == 2", read(FW / "bus_mcp.cpp"))
 
 
 if __name__ == "__main__":

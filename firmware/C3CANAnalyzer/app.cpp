@@ -73,9 +73,16 @@ String statusJson() {
   doc["snapshot"] = gApp.snapshotOn;
   doc["mcp_count"] = MCP_COUNT;
   {
-    uint8_t active = 0;
-    for (int i = 0; i < 3; i++) if (gBus[i] && gBus[i]->ok && gBus[i]->enabled) active++;
+    uint8_t active = 0, present = 0;
+    for (int i = 0; i < 3; i++) {
+      if (gBus[i] && gBus[i]->ok && gBus[i]->enabled) active++;
+      if (gBus[i] && gBus[i]->present) present++;
+    }
     doc["active_buses"] = active;
+    doc["present_buses"] = present;
+    // 3CAN 就绪 = 三路都启用且就绪。上位机顶栏直接读这个字段点灯。
+    doc["triple_ready"] = (active >= 3);
+    doc["can_mode"] = (active >= 3) ? "3can" : (active == 2 ? "2can" : "1can");
   }
 
   JsonArray buses = doc["buses"].to<JsonArray>();
@@ -108,6 +115,11 @@ String statusJson() {
     o["rxNoise"] = b ? b->st.rxNoise : 0;
     o["queueFlush"] = b ? b->st.queueFlush : 0;
     o["load"] = b ? b->loadPermille : 0;
+    // 3CAN 专属字段：控制器类型、参考时钟（MCP 外部晶振 / TWAI 量化时钟）、
+    // 单次发送语义、是否被噪声隔离 —— 新装两路的排查全靠这几个
+    o["ref_hz"] = b ? b->refClockHz() : 0;
+    o["one_shot"] = b ? b->oneShotEnabled() : false;
+    o["ctrl"] = b ? b->driverName() : "none";
   }
 
   JsonObject s = doc["sim"].to<JsonObject>();
@@ -182,7 +194,10 @@ String configJson() {
     o["bus"] = busName((uint8_t)i);
     o["bitrate"] = gBus[i] ? gBus[i]->bitrate : 0;
     o["mode"] = gBus[i] ? gBus[i]->mode : 0;
+    o["drv"] = gBus[i] ? gBus[i]->driverName() : "none";
+    o["ref_hz"] = gBus[i] ? gBus[i]->refClockHz() : 0;
   }
+  doc["mcp_count"] = MCP_COUNT;
   doc["stream"] = gApp.streamOn;
   String out;
   serializeJson(doc, out);

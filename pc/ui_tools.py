@@ -1,9 +1,13 @@
-"""ui_tools.py —— 物理层探测 / 波特率扫描 / 台架自检 / 快照
+"""ui_tools.py —— 3CAN 自检 / 物理层探测 / 波特率扫描 / 台架 / 快照
 
 命令：
-  !PROBE <bus>[,ms]     物理层探测（dominant / 极性 / 边沿数）
+  !BUSINFO              三路拓扑速览（present/enabled/ok/晶振/波特率）
+  !LOOP <bus>           单路控制器回环（新装一路先测这个，不用接总线）
+  !BUSUP [bitrate]      三路整体重建
+  !XTAL <bus>,<hz>      现场改正 MCP 晶振（新模块常是 16MHz）
+  !BENCH <sec>[,profile] 3CAN 台架自检（回环 + 三路隔离 + 流量）
+  !PROBE <bus>[,ms]     物理层探测（静听 + ACK 试探 + TEC 判读）
   !AUTOBAUD <bus>       波特率自动扫描
-  !BENCH <sec>          台架自检（模拟 + 抓对端注入）
   !SNAP start|stop|dump 快照抓包
   !SPEED / !MODE / !FILTER 也放这里，属于链路配置
 """
@@ -77,6 +81,52 @@ class ToolsPanel(ttk.Frame):
         ttk.Label(cfg, text="滤波 0/0 = 全通过；改波特率会重新初始化该路 CAN",
                   style="Dim.TLabel", wraplength=420, justify="left"
                   ).pack(side="top", anchor="w", padx=8, pady=(0, 4))
+
+        # ---- 3CAN 自检（本工程新增的主体）----
+        three = ttk.LabelFrame(self, text="3CAN 自检（A=MCP2515 / B=MCP2515 / C=TWAI）")
+        three.pack(side="top", fill="x", padx=8, pady=(4, 3))
+
+        t3a = ttk.Frame(three)
+        t3a.pack(side="top", fill="x", padx=6, pady=(4, 2))
+        ttk.Button(t3a, text="三路拓扑", width=9,
+                   command=self._businfo).pack(side="left")
+        ttk.Button(t3a, text="三路重建", width=9,
+                   command=self._busup).pack(side="left", padx=3)
+        ttk.Button(t3a, text="3CAN 自检", style="Accent.TButton", width=11,
+                   command=self._bench3).pack(side="left", padx=(8, 3))
+        ttk.Label(t3a, text="时长 s").pack(side="left", padx=(8, 2))
+        self.var_bench3 = tk.StringVar(value="20")
+        ttk.Entry(t3a, textvariable=self.var_bench3, width=5).pack(side="left")
+
+        t3b = ttk.Frame(three)
+        t3b.pack(side="top", fill="x", padx=6, pady=(0, 2))
+        ttk.Label(t3b, text="单路回环").pack(side="left")
+        for b in ("A", "B", "C"):
+            ttk.Button(t3b, text=b, width=3,
+                       command=lambda bb=b: self._loop(bb)).pack(side="left", padx=1)
+        ttk.Label(t3b, text="  晶振").pack(side="left", padx=(8, 2))
+        self.var_xtal_bus = tk.StringVar(value="B")
+        ttk.Combobox(t3b, textvariable=self.var_xtal_bus, width=3, state="readonly",
+                     values=("A", "B")).pack(side="left")
+        self.var_xtal_hz = tk.StringVar(value="8000000")
+        ttk.Combobox(t3b, textvariable=self.var_xtal_hz, width=10, state="readonly",
+                     values=("8000000", "16000000", "12000000", "20000000")
+                     ).pack(side="left", padx=2)
+        ttk.Button(t3b, text="应用", width=5,
+                   command=self._xtal).pack(side="left")
+
+        # 三路状态灯（A/B/C 各自一行，随 @STAT 更新）
+        t3c = ttk.Frame(three)
+        t3c.pack(side="top", fill="x", padx=6, pady=(0, 4))
+        self.lbl_bus3 = {}
+        for i, b in enumerate(("A", "B", "C")):
+            lbl = ttk.Label(t3c, text="%s --" % b, font=T.FONT_MONO,
+                            foreground=T.FG_DIM)
+            lbl.pack(side="left", padx=(0, 14))
+            self.lbl_bus3[b] = lbl
+        self.lbl_cross = ttk.Label(t3c, text="串线 0", style="Dim.TLabel",
+                                   font=T.FONT_MONO)
+        self.lbl_cross.pack(side="left", padx=6)
 
         # ---- 探测 ----
         probe = ttk.LabelFrame(self, text="物理层探测 (!PROBE)")
@@ -208,6 +258,66 @@ class ToolsPanel(ttk.Frame):
         self.app.link.send_cmd("!FILTER,%s,%X,%X" % (self.var_bus.get(), fid, fmask))
         self.log("[FILTER] %s id=%03X mask=%03X" % (self.var_bus.get(), fid, fmask))
 
+    # ---- 3CAN ----
+    def _businfo(self) -> None:
+        self.clear_log()
+        self.app.link.send_businfo()
+        self.log("[BUSINFO] 请求三路拓扑…")
+
+    def _busup(self) -> None:
+        self.app.link.send_busup()
+        self.log("[BUSUP] 三路整体重建（按 500k）…")
+
+    def _bench3(self) -> None:
+        try:
+            sec = max(3, min(120, int(self.var_bench3.get())))
+        except ValueError:
+            sec = 20
+        self.app.link.send_bench3(sec, "3can")
+        self.log("[3CAN] 自检开始：%d 秒（回环 → 三路隔离 → 流量 → 物理层）" % sec)
+        self.log("        期间会把模拟器切到 3can，结束后自动停")
+
+    def _loop(self, bus: str) -> None:
+        self.app.link.send_loop(bus)
+        self.log("[LOOP] BUS %s 控制器回环…" % bus)
+
+    def _xtal(self) -> None:
+        bus = self.var_xtal_bus.get()
+        try:
+            hz = int(self.var_xtal_hz.get())
+        except ValueError:
+            hz = 8000000
+        self.app.link.send_xtal(bus, hz)
+        self.log("[XTAL] BUS %s 晶振认定 -> %d Hz（会立即重建 CNF）" % (bus, hz))
+
+    def update_bus_badges(self, stat: dict) -> None:
+        """三路灯：绿=enabled+ok+present，黄=启用但没就绪，灰=隔离。"""
+        for b in stat.get("buses", []) or []:
+            name = str(b.get("bus", "?"))[:1].upper()
+            lbl = self.lbl_bus3.get(name)
+            if lbl is None:
+                continue
+            drv = str(b.get("drv", "-"))
+            br = b.get("bitrate", 0)
+            ref = b.get("ref_hz", 0)
+            ok = bool(b.get("ok")) and bool(b.get("present"))
+            en = bool(b.get("enabled", True))
+            if not en:
+                txt, color = "%s 隔离" % name, T.FG_DIM
+            elif ok:
+                txt = "%s %s %dk" % (name, "MCP" if "MCP" in drv else "TWAI",
+                                     int(br) // 1000)
+                color = T.OK
+                if ref and "MCP" in drv:
+                    txt += " @%dM" % (int(ref) // 1000000)
+            else:
+                txt, color = "%s 无应答" % name, T.WARN
+            lbl.configure(text=txt, foreground=color)
+        cross = getattr(self.app.link, "crosstalk_count", 0)
+        self.lbl_cross.configure(
+            text="串线 %d" % cross,
+            foreground=T.ERR if cross else T.FG_DIM)
+
     # ---- 探测 ----
     def _probe(self) -> None:
         bus = self.var_pbus.get()
@@ -316,18 +426,52 @@ class ToolsPanel(ttk.Frame):
                          % (r.get("bitrate"), r.get("frames"),
                             "命中" if r.get("hit") else ""))
         elif cmd == "!BENCH" and isinstance(obj, dict):
-            self.log("[BENCH %s] %s"
+            self.log("[3CAN 自检 %s] %s"
                      % ((obj.get("level") or "").upper(),
                         obj.get("verdict", "?")))
-            rx = obj.get("rx") or {}
-            self.log("   收帧增量 A=%s B=%s C=%s"
-                     % (rx.get("A"), rx.get("B"), rx.get("C")))
-            hits = obj.get("hits") or {}
-            self.log("   对端注入 0x39B=%s 0x293=%s 0x334=%s 0x249=%s 0x3FD=%s"
-                     % (hits.get("39B"), hits.get("293"), hits.get("334"),
-                        hits.get("249"), hits.get("3FD")))
-            self.log("   通过: %s" % (", ".join(obj.get("pass", []) or []) or "无"))
-            self.log("   失败: %s" % (", ".join(obj.get("fail", []) or []) or "无"))
+            self.log("   在位/启用 %s 路 · 合计 RX %s / TX %s · 串线 %s"
+                     % (obj.get("active_buses", "?"), obj.get("total_rx", "?"),
+                        obj.get("total_tx", "?"), obj.get("crosstalk", "?")))
+            for b in obj.get("buses", []) or []:
+                leak = b.get("crosstalk") or []
+                leak_txt = ""
+                if leak:
+                    leak_txt = "  串线->" + ",".join(
+                        "%s x%s" % (e.get("to"), e.get("count")) for e in leak)
+                self.log("   BUS %s %-8s 回环=%-4s rx=%-5s tx=%-5s TEC=%-3s ACK=%-4s %s"
+                         % (b.get("bus"), b.get("drv"),
+                            "通" if b.get("loopback") else "断",
+                            b.get("rx"), b.get("tx"), b.get("tec"),
+                            "有" if b.get("ack") else "无", leak_txt))
+            txt = obj.get("text")
+            if txt:
+                self.log("")
+                for line in str(txt).splitlines():
+                    self.log(line)
+        elif cmd == "!BUSINFO" and isinstance(obj, dict):
+            txt = obj.get("text") or ""
+            for line in str(txt).splitlines():
+                if line.strip():
+                    self.log(line)
+            self.log("   active=%s  MCP_COUNT=%s"
+                     % (obj.get("active"), obj.get("mcp_count")))
+        elif cmd == "!LOOP" and isinstance(obj, dict):
+            ok = obj.get("ok")
+            self.log("[LOOP %s] %s" % (obj.get("bus", "?"),
+                                       "通过" if ok else "未通过"))
+            for line in str(obj.get("text") or "").splitlines():
+                if line.strip():
+                    self.log("   " + line)
+        elif cmd == "!XTAL" and isinstance(obj, dict):
+            self.log("[XTAL %s] %d -> %d Hz  %s"
+                     % (obj.get("bus"), obj.get("before", 0), obj.get("now", 0),
+                        "ok" if obj.get("ok") else "失败"))
+        elif cmd == "!BUSUP" and isinstance(obj, dict):
+            self.log("[BUSUP] active=%s bitrate=%s"
+                     % (obj.get("active"), obj.get("bitrate")))
+            for line in str(obj.get("text") or "").splitlines():
+                if line.strip():
+                    self.log("   " + line)
         elif cmd == "!SNAP" and isinstance(obj, dict):
             self.log("[SNAP] %s 帧=%s" % (obj.get("act", "?"), obj.get("frames", "?")))
         elif cmd in ("!REG", "!SPITEST") and isinstance(obj, dict):

@@ -4,7 +4,7 @@
 
 | 项 | 值 |
 |---|---|
-| MCP2515 晶振 | **8MHz**（`cfg.h` 的 `MCP_FOSC` 必须 8000000，写错会跑成半速） |
+| MCP2515 晶振 | 同批老片 **8MHz**；新购模块可能是 **16MHz**。现已拆成 `MCP_FOSC_A` / `MCP_FOSC_B` 两套宏，写错会跑成半速 |
 | 收发器 | **TJA1015**（5V 器件），VCC 接 5V |
 | 电平 | 5V 模块 + 3.3V GPIO 存在门限临界（VIH=3.5V vs 输出 3.3V），MISO/INT 有 5V 回灌风险 |
 | RST | **模块无此脚**，复位靠 SPI 指令 `0xC0` |
@@ -12,12 +12,21 @@
 | INT | 有，但本固件纯轮询不用中断 |
 | 本工程 MCP2515 引脚 | SCK=6, MISO=2, MOSI=7, CS_A=10, INT_A=3, CS_B=5, INT_B=4 |
 | 本工程 TWAI 引脚 | TX=0, RX=1（需外接收发器） |
+| **当前拓扑** | `MCP_COUNT 2` —— 板载片 + 新购片 + 新购 TWAI 收发器 = **3CAN** |
+| **晶振** | 每片独立：`MCP_FOSC_A` / `MCP_FOSC_B`（新购模块常是 16MHz，见下） |
 | **板载 LED** | GPIO8 是**普通单色蓝灯，低电平点亮**（`digitalWrite(8, LOW)` 亮）。不是 WS2812 |
 
-## 当前台架配置
+## 当前台架配置（3CAN）
 
-`cfg.h` 里 `MCP_COUNT = 1`：只装一片 MCP2515（BUS A），BUS B 自动隔离，实际两路（A + C）。
-要接第二片时改成 `2` 重新编译，或运行期 `!BUS,B,on`。
+`cfg.h` 里 `MCP_COUNT = 2`：两片 MCP2515 同时启用 + TWAI 常开 = **三路 A/B/C**。
+
+| 路 | 硬件 | 用途 | 排查入口 |
+|---|---|---|---|
+| A | 板载 MCP2515（CS=10） | CHASSIS | `!LOOP,A` / `!PROBE,A` |
+| B | **新购 MCP2515 模块**（CS=5） | BODY/VEH | `!LOOP,B` / `!XTAL,B,<hz>` |
+| C | **原生 TWAI + 新购收发器**（TX=0/RX=1） | PARTY | `!LOOP,C` / `!PROBE,C` |
+
+三路就绪判据：`@STAT.triple_ready == true`；`can_mode` 显示 `3can`/`2can`/`1can`。
 
 ## 已踩过的坑（改动驱动前必读）
 
@@ -34,7 +43,43 @@
 4. **MISO 悬空会读回 0xFF**。无片时产生 ID=0x1FFFFFFF 的伪帧。
    驱动有有效性校验 + 自动隔离，不要移除。
 
-5. **GPIO8 是普通单色 LED，不是 WS2812**（v1.0.1 曾误判成 WS2812 并改用
+5. **两片 MCP2515 的晶振可以不同**。`MCP_FOSC` 会同时作用于两片，
+   新购模块若是 16MHz 而宏写 8MHz，那一路会跑成半速：SPI 正常、回环正常、
+   `!REG` 里 CNF 读回也「符合期望」，但就是上不了总线。
+   现已拆成 `MCP_FOSC_A` / `MCP_FOSC_B`，并支持运行期 `!XTAL,<bus>,<hz>` 现场改正。
+   **新装一路必须先 `!LOOP,<bus>`，通过再接总线。**
+
+6. **三路串线会「假通过」**。三路并到同一条双绞线上时，每路都能收帧、ACK 也会被
+   自己人应答，看起来一切正常。`!BENCH` 的隔离阶段用专属 ID
+   （A=0x6A1 / B=0x6A2 / C=0x6A3，固件与上位机必须一致）来暴露它。
+   `tests/test_protocol.py::TestThreeCan::test_bench_own_id_matches_host` 会校验两端同步。
+
+7. **MCP 回环模式下 RXM 必须是 11**。写成 RXM=10（只收自己发的）时，
+   掩码寄存器默认全 0 会把回环帧意外滤掉，`!LOOP` 永远报不通。
+
+   另外两条实测结论（v1.0.3 修复）：
+   - **切 loopback 必须校验 CANSTAT**。上电后第一次 `setModeRaw(2)` 常"写进去但没生效"，
+     读回仍是 native=0（normal），于是帧当普通帧发出去、无人 ACK、RX 永远空 —— 误报"回环不通"。
+     现在 `beginSelfTest()` 会重试到 CANSTAT 的模式位真的变成 2 为止。
+   - **回环要连发几次**。RXB 里若压着残留帧（上电 / 模拟阶段的队列），第一帧会被挤掉。
+     连发 3 次即可稳定命中。
+
+8. **MCP2515 冷启动会"掉片"，必须重试**。5V 成品模块上电比 MCU 慢，
+   固件跑到 `begin()` 时它还没准备好，`present` 直接判成 0，
+   之后**不会自己恢复**（3CAN 少一路，且状态看着像"没接线"）。
+   `busBringUpAll()` 现在对两片各补最多 4 次、每次间隔 45ms。
+   现场遇到"某路突然没了"时，先 `!BUSUP` 重建一次再判断是不是硬件问题。
+
+9. **TWAI 在本板（C3 + IDF 3.3.12）取不到自环帧**。现象：`MODE.STM=1` 已置、
+   `twai_transmit` 返回 OK、`msgs_to_tx` 卡在 1~3 不下降、`RBS=0`、`TEC=0`。
+   置 `self`（SRR 自接收）与置 `ss`（单次）两种写法都试过，结果相同。
+   结论：**这一路不能用"控制器回环"当判据**。
+   `!LOOP,C` / `!BENCH` 会把它标成 `loop_applicable=false`、`verdict="no selftest"`，
+   **不计入 PASS/FAIL**（否则一路红到底，掩盖真正的故障）。
+   C 路是否正常请看总线级判据：`!PROBE,C`（静听帧数 / TEC 判 ACK / REC 判波特率）、
+   接对端后 `!BENCH` 的 RX / ACK / peer_frames。
+
+10. **GPIO8 是普通单色 LED，不是 WS2812**（v1.0.1 曾误判成 WS2812 并改用
    `rgbLedWrite`，那对单色灯就是高频脉冲，灯会一直半亮/乱抖，已回退）。
 
    判断依据：v1.0.0 用 `digitalWrite` 驱动时是**干净的 500ms 方波**闪烁；
@@ -65,4 +110,7 @@
 ## 协议契约
 
 `docs/PROTOCOL.md` 是固件与上位机的唯一契约。
-改任何一端的协议必须同步改文档与对端，并跑 `tests/test_protocol.py`。
+改任何一端的协议必须同步改文档与对端，并跑 `tests/test_protocol.py`（现 38 项）。
+
+3CAN 相关契约：`!BUSINFO` / `!LOOP` / `!XTAL` / `!BUSUP` / `!BENCH,<sec>,3can`，
+以及 `/api/businfo` `/api/loop` `/api/xtal` `/api/busup` `/api/bench3`。

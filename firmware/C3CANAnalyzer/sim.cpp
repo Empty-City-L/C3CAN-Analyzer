@@ -38,6 +38,7 @@ const char *simProfileName(uint8_t p) {
   switch (p) {
     case SIM_T2CAN: return "t2can";
     case SIM_P4CAN: return "p4can";
+    case SIM_3CAN:  return "3can";
     default:        return "off";
   }
 }
@@ -173,7 +174,9 @@ void simTick(uint32_t nowMs, void (*emit)(uint8_t bus, uint32_t id, uint8_t dlc,
   if (!gSim.running || !emit) return;
   // 只往真正启用的通道发；单 MCP 拓扑下 BUS B 会被跳过
   #define EMIT_OK(b) (gBus[(b)] && gBus[(b)]->enabled)
-  uint32_t period = (gSim.profile == SIM_T2CAN) ? 20 : 10;   // T2CAN 50Hz, P4CAN 100Hz
+  // T2CAN 50Hz / P4CAN 100Hz / 3CAN 50Hz（三路同时，总量约 3 倍）
+  uint32_t period = (gSim.profile == SIM_T2CAN) ? 20
+                  : (gSim.profile == SIM_3CAN ? 20 : 10);
   if (gSim.lastMs && (nowMs - gSim.lastMs) < period) return;
   gSim.lastMs = nowMs;
   gSim.tick++;
@@ -194,7 +197,8 @@ void simTick(uint32_t nowMs, void (*emit)(uint8_t bus, uint32_t id, uint8_t dlc,
   if (gSim.tick % 5 == 0 && EMIT_OK(0)) { simBuild389(d); emit(0, 0x389, 8, d); gSim.sent++; }
 
   // BUS C: EPAS 扭矩 + 车速 + ACC + ESP（PARTY 总线）
-  if (gSim.profile == SIM_T2CAN) {
+  // 3CAN 台架必须让 C 也有流量，否则"三路都在跑"根本验不出来
+  if (gSim.profile == SIM_T2CAN || gSim.profile == SIM_3CAN) {
     if (EMIT_OK(2)) { simBuild370(d, gSim.counter370); emit(2, 0x370, 8, d); gSim.sent++; }
     if (gSim.tick % 5 == 0 && EMIT_OK(2)) { simBuild257(d); emit(2, 0x257, 8, d); gSim.sent++; }
     if (gSim.tick % 10 == 0) {
@@ -210,5 +214,21 @@ void simTick(uint32_t nowMs, void (*emit)(uint8_t bus, uint32_t id, uint8_t dlc,
     memset(d, 0, 8); emit(1, 0x3E9, 8, d); gSim.sent++;
     memset(d, 0, 8); emit(1, 0x3F5, 8, d); gSim.sent++;
     memset(d, 0, 8); emit(1, 0x2E1, 8, d); gSim.sent++;
+  }
+
+  // 3CAN 档案：三路都要有稳定流量，且各路线上的 ID 集合互不重叠，
+  // 这样台架自检才能靠"某路出现了别路专属 ID"判定串线。
+  if (gSim.profile == SIM_3CAN) {
+    if (EMIT_OK(1)) { simBuild118(d); emit(1, 0x118, 8, d); gSim.sent++; }
+    if (gSim.tick % 4 == 0 && EMIT_OK(1)) {
+      simBuild145(d); emit(1, 0x145, 8, d); gSim.sent++;
+    }
+    if (gSim.tick % 5 == 0 && EMIT_OK(1)) {
+      uint8_t z[8];
+      memset(z, 0, 8);
+      emit(1, 0x3E9, 8, z); gSim.sent++;
+      emit(1, 0x3F5, 8, z); gSim.sent++;
+      emit(1, 0x2E1, 8, z); gSim.sent++;
+    }
   }
 }

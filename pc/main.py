@@ -54,7 +54,7 @@ class App(tk.Tk):
     def __init__(self, args: argparse.Namespace) -> None:
         super().__init__()
         self.args = args
-        self.title("C3CAN Analyzer 上位机  v1.0  —  特斯拉 CAN 分析台")
+        self.title("C3CAN Analyzer 上位机  v1.1  —  3CAN 特斯拉分析台")
         self.geometry("1280x800")
         self.minsize(1100, 680)
         T.apply_theme(self)
@@ -73,6 +73,7 @@ class App(tk.Tk):
         self._fps = 0.0
 
         self._build()
+        self._init_3can_state()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(POLL_MS, self._pump)
         self.after(1000, self._refresh_counters)
@@ -81,7 +82,7 @@ class App(tk.Tk):
         self._restore_settings()
 
         if args.sim:
-            self.connect_sim("t2can")
+            self.connect_sim("3can")
         elif args.port:
             self.var_backend.set("串口")
             self.var_port.set(args.port)
@@ -96,6 +97,42 @@ class App(tk.Tk):
             self._auto_connect_last()
         if args.demo:
             self.after(400, self.load_demo)
+
+    # ============================================================
+    #  3CAN 在线状态
+    # ============================================================
+    def _init_3can_state(self) -> None:
+        """连上后自动拉拓扑，并保持 @STAT 轮询 —— 三路灯要靠它变色。"""
+        self._3can_polled = False
+        self._last_stat_req = 0.0
+        self.after(1500, self._3can_bootstrap)
+        self.after(3000, self._stat_tick)
+
+    def _3can_bootstrap(self) -> None:
+        if self._3can_polled:
+            return
+        if self.link.backend is not None:
+            self._3can_polled = True
+            try:
+                self.link.send_businfo()
+                self.link.send_cmd("!STAT")
+            except Exception:
+                pass
+            return
+        self.after(1500, self._3can_bootstrap)
+
+    def _stat_tick(self) -> None:
+        """每 3 秒问一次 @STAT：3CAN 拓扑/串线灯不是一次性的，要持续可见。"""
+        try:
+            now = time.monotonic()
+            if (self.link.backend is not None
+                    and now - self._last_stat_req >= 3.0):
+                self._last_stat_req = now
+                self.link.send_cmd("!STAT")
+        except Exception:
+            pass
+        finally:
+            self.after(2000, self._stat_tick)
 
     # ============================================================
     #  配置记忆
@@ -192,6 +229,11 @@ class App(tk.Tk):
         from ui_console import ConsolePanel
         from ui_sim import SimPanel
         from ui_tools import ToolsPanel
+        from ui_3can import ThreeCanPanel
+
+        # 3CAN 页放在最前面：新装两路的第一站就是它
+        self.three = ThreeCanPanel(self.nb_right, self)
+        self.nb_right.insert(0, self.three, text=" 3CAN ")
 
         self.tx = TxPanel(self.nb_right, self)
         self.nb_right.add(self.tx, text=" 发送 ")
@@ -222,9 +264,10 @@ class App(tk.Tk):
         bar.pack(side="top", fill="x", padx=6, pady=6)
 
         ttk.Label(bar, text="后端").pack(side="left")
-        self.var_backend = tk.StringVar(value="离线模拟 (t2can)")
+        self.var_backend = tk.StringVar(value="离线模拟 (3can)")
         cb = ttk.Combobox(bar, textvariable=self.var_backend, width=16, state="readonly",
-                          values=("串口", "TCP", "离线模拟 (t2can)", "离线模拟 (p4can)"))
+                          values=("串口", "TCP", "离线模拟 (3can)",
+                                  "离线模拟 (t2can)", "离线模拟 (p4can)"))
         cb.pack(side="left", padx=(2, 8))
         cb.bind("<<ComboboxSelected>>", lambda e: self._on_backend_change())
 
@@ -259,6 +302,8 @@ class App(tk.Tk):
         self.lbl_conn = ttk.Label(bar, text="未连接", style="Err.TLabel")
         self.lbl_conn.pack(side="left", padx=10)
 
+        ttk.Button(bar, text="3CAN 自检", style="Accent.TButton", width=10,
+                   command=self.quick_bench3).pack(side="right", padx=(4, 0))
         ttk.Button(bar, text="回放", width=6, command=self.open_replay).pack(side="right")
         ttk.Button(bar, text="演示数据", width=9,
                    command=self.load_demo).pack(side="right", padx=4)
@@ -365,10 +410,9 @@ class App(tk.Tk):
         self.link.open_tcp(host, port, reconnect=True)
         self.set_status("正在连接 TCP %s:%d …" % (host, port))
 
-    def connect_sim(self, profile: str = "t2can") -> None:
+    def connect_sim(self, profile: str = "3can") -> None:
         if not str(self.var_backend.get()).startswith("离线"):
-            self.var_backend.set("离线模拟 (p4can)" if profile == "p4can"
-                                 else "离线模拟 (t2can)")
+            self.var_backend.set("离线模拟 (%s)" % profile)
         self.link.open_sim(profile)
         self.set_status("离线模拟模式已启动（%s）" % profile)
 
@@ -450,6 +494,11 @@ class App(tk.Tk):
         self.sim.apply_stat(stat)
         self.tx.apply_stat(stat)
         self.gw.apply_stat(stat)
+        try:
+            self.three.apply_stat(stat)
+            self.tools.update_bus_badges(stat)
+        except Exception:
+            pass
 
     def _on_ack(self, cmd: str, obj) -> None:
         short = obj if isinstance(obj, str) else (
@@ -465,6 +514,10 @@ class App(tk.Tk):
                 body = str(obj)
         self.console.on_line("RX", "@ACK,%s,%s" % (cmd, body or "{}"))
         self.tools.on_ack(cmd, obj)
+        try:
+            self.three.on_ack(cmd, obj)
+        except Exception:
+            pass
 
     # ============================================================
     #  解码详情
@@ -592,6 +645,12 @@ class App(tk.Tk):
     def send_cmd(self, cmd: str) -> None:
         self.link.send_cmd(cmd)
 
+    def quick_bench3(self) -> None:
+        """顶栏一键：跑 3CAN 自检并把结果导到 3CAN 页 + 状态栏。"""
+        self.nb_right.select(self.three)
+        self.set_status("3CAN 自检开始（约 20 秒，三路回环 + 隔离 + 流量）…")
+        self.three._bench()
+
     def set_status(self, text: str) -> None:
         lbl = getattr(self, "lbl_status", None)
         if lbl is not None:
@@ -607,11 +666,15 @@ class App(tk.Tk):
                 self._last_fps_n = self._frame_count
             backend = {"serial": "串口", "tcp": "TCP", "sim": "模拟",
                        "none": "-"}.get(self.link.kind, self.link.kind)
+            cross = getattr(self.link, "crosstalk_count", 0)
             self.lbl_counters.configure(
-                text="帧 %d · TX %d · %.0f fps · 缓存 %d · 掉帧 %d · 记录 %s · 后端 %s"
+                text="帧 %d · TX %d · %.0f fps · 缓存 %d · 掉帧 %d · 记录 %s · 后端 %s "
+                     "· %s · 串线 %d"
                 % (self._frame_count, self.link.tx_frames, self._fps,
                    len(self.ring), self.link.dropped,
-                   "开" if self.logging_on else "关", backend))
+                   "开" if self.logging_on else "关", backend,
+                   self.link.can_mode().upper(), cross),
+                foreground=T.ERR if cross else T.FG_DIM)
         finally:
             self.after(1000, self._refresh_counters)
 

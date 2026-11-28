@@ -37,8 +37,9 @@ class SimPanel(ttk.Frame):
         row = ttk.Frame(top)
         row.pack(side="top", fill="x", padx=6, pady=6)
 
-        self.var_profile = tk.StringVar(value="t2can")
-        for text, val in (("关闭", "off"), ("T2CAN", "t2can"), ("P4CAN", "p4can")):
+        self.var_profile = tk.StringVar(value="3can")
+        for text, val in (("关闭", "off"), ("3CAN", "3can"),
+                          ("T2CAN", "t2can"), ("P4CAN", "p4can")):
             ttk.Radiobutton(row, text=text, value=val, variable=self.var_profile,
                             command=self._apply_profile).pack(side="left", padx=6)
 

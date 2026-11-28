@@ -5,7 +5,7 @@
 #pragma once
 
 #define FW_NAME "C3CAN-Analyzer"
-#define FW_VER  "1.0.1"
+#define FW_VER  "1.0.3"
 
 // ---- 共享 SPI 总线 (MCP2515 x2) ----
 #define PIN_SCK   6
@@ -22,11 +22,13 @@
 
 // ============================================================
 //  TOPOLOGY —— 板载 MCP2515 片数
-//    2 = 双 MCP（BUS A + BUS B 各一片，TWAI 常开 -> 三路）
+//    2 = 双 MCP（BUS A + BUS B 各一片，TWAI 常开 -> 三路 3CAN）
 //    1 = 单 MCP（BUS A 一片；BUS B 自动停用，只剩 A + C 两路）
 //  运行期可用 !BUS,B,on|off 覆盖；也会写入 NVS 下次沿用。
+//  2026-11 起台架为 3CAN：自带 MCP 一片 + 新购 MCP 模块一片
+//                        + 新购原生 TWAI 收发器模块 -> A / B / C 全开
 // ============================================================
-#define MCP_COUNT 1
+#define MCP_COUNT 2
 
 // 只有一片 MCP 时，BUS B 默认关掉（仍可用 !BUS,B,on 强行打开）
 #if MCP_COUNT == 1
@@ -61,8 +63,14 @@
 //   2 = 心跳（1Hz 均匀闪，只表示"活着"）
 #define LED_MODE 2
 
-// MCP2515 晶振: 同批 CAN 工程统一 8MHz, 写错会跑成半速
-#define MCP_FOSC 8000000UL
+// MCP2515 晶振: 同批 CAN 工程统一 8MHz, 写错会跑成半速。
+// 两片芯片各自独立配置 —— 新买的模块很可能是 16MHz（常见型号都有），
+// 混用会把那一路跑成半速/双速，且 SPI 时序看着完全正常，极难发现。
+// 运行期可用 !XTAL,<bus>,<hz> 现场改正（会立即重建 CNF），
+// 状态里 buses[].xtal 会回报当前认定的晶振值。
+#define MCP_FOSC_A 8000000UL     // BUS A：板载原片
+#define MCP_FOSC_B 8000000UL     // BUS B：新购模块（16MHz 模块改成 16000000UL）
+#define MCP_FOSC   MCP_FOSC_A    // 兼容旧代码/旧断言
 
 #define DEF_BITRATE 500000UL
 

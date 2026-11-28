@@ -2,7 +2,10 @@
 #include <Arduino.h>
 #include "cfg.h"
 
-enum SimProfile : uint8_t { SIM_OFF = 0, SIM_T2CAN = 1, SIM_P4CAN = 2 };
+// SIM_3CAN: 三路同时打帧的台架模式 —— A=CHASSIS(0x399/0x39B/0x389)
+//           B=BODY/VEH(0x118/0x3E9/0x3F5/0x2E1)  C=PARTY(0x370/0x257/0x2B9/0x145)
+// 用来验证"三路同时有流量、互不串线"，是 3CAN 台架的主档案。
+enum SimProfile : uint8_t { SIM_OFF = 0, SIM_T2CAN = 1, SIM_P4CAN = 2, SIM_3CAN = 3 };
 
 struct SimState {
   uint8_t  profile = SIM_OFF;

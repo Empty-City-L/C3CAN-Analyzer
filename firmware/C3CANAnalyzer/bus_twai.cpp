@@ -6,6 +6,10 @@
 #include "driver/twai.h"
 #include "driver/gpio.h"
 #include <esp_timer.h>
+// 直接操作 MOD 寄存器做自环自检（见 setSelfTest 的说明）。
+// 只依赖 soc/twai_struct.h（寄存器位域定义，属于公开 SOC 头文件），
+// 不引 twai_reg.h —— 该头在 3.3.12 的 C3 里不存在。
+#include "soc/twai_struct.h"
 
 class TwaiBus : public CanBus {
 public:
@@ -17,6 +21,15 @@ public:
 
   const char *driverName() override { return "TWAI"; }
   bool txOneShot = true;
+
+  // TWAI 用芯片内部时钟源（quanta_resolution_hz），没有外部晶振可设。
+  // 这里回报当前量化频率，状态里和 MCP 的 xtal 并列显示，便于确认"这路不是晶振问题"。
+  uint32_t quantaHz = 8000000;
+  uint32_t refClockHz() override { return quantaHz; }
+  bool setRefClock(uint32_t hz) override {
+    (void)hz;
+    return false;   // 内部时钟，不接受外部指定
+  }
 
   void ackProbe(uint8_t &tecBefore, uint8_t &tecAfter,
                 uint8_t &recAfter, bool &sent) override {
@@ -52,9 +65,123 @@ public:
   twai_mode_t hwMode() {
     switch (mode) {
       case BUSMODE_LISTEN:   return TWAI_MODE_LISTEN_ONLY;
-      case BUSMODE_LOOPBACK: return TWAI_MODE_NO_ACK;   // 无 ACK 发送，用于单机自环测试
+      // TWAI 的"回环"就是 self-test：MOD.STM=1，不等 ACK。
+      // 注意它只在 install 时生效，所以 beginSelfTest() 必须整驱动重装。
+      case BUSMODE_LOOPBACK: return TWAI_MODE_NO_ACK;
       default:               return TWAI_MODE_NORMAL;
     }
+  }
+
+  // 自环（self-test）：MOD.STM=1 时控制器不等 ACK、把自己的帧内部回送到 RX。
+  // IDF 的 TWAI_MODE_NO_ACK 名义上就是这个语义，但在 C3 + 3.3.x 上实测
+  // 只置了 STM 而发送路径仍按正常流程走（等 ACK），于是永远收不到回环帧。
+  // 这里直接置位 MOD 的 STM 位（寄存器定义来自 soc/twai_struct.h，公开头文件），
+  // 并在结束后清回正常模式。只在 !LOOP / !BENCH 的自检窗口内使用。
+  // ---- 控制器自环 ----
+  // TWAI 自环有两个必须同时满足的条件，缺一就永远收不到自己的帧：
+  //  1) 控制器必须在 self-test 模式（MOD.STM=1，IDF 里对应 TWAI_MODE_NO_ACK）——
+  //     这个模式只能在 install 时定，所以 beginSelfTest 要整驱动重装；
+  //  2) 发送时 tx_message.ss=1（SRR 自接收请求）。IDF 的 twai_transmit 会把 ss
+  //     原样带进硬件，所以这里复用 send() 并临时把 ss 打开即可，不必碰寄存器
+  //     （C3 的 twai_struct.h 里没有 TX/RX 缓冲寄存器，寄存器级做法走不通）。
+  bool beginSelfTest() override {
+    if (!installed) { return false; }
+    uint8_t prev = mode;
+    twai_stop();
+    twai_driver_uninstall();
+    installed = false;
+    vTaskDelay(pdMS_TO_TICKS(20));
+    mode = BUSMODE_LOOPBACK;      // 必须在 begin() 之前设，begin 用 hwMode() 决定 install 模式
+    if (!begin(bitrate)) {
+      mode = prev;
+      return false;
+    }
+    mode = BUSMODE_LOOPBACK;      // begin() 内部会把 mode 复位成 NORMAL，这里改回来
+    return true;
+  }
+
+  void endSelfTest() override {
+    if (!installed) return;
+    twai_stop();
+    twai_driver_uninstall();
+    installed = false;
+    vTaskDelay(pdMS_TO_TICKS(20));
+    mode = BUSMODE_NORMAL;
+    begin(bitrate);
+    setMode(BUSMODE_NORMAL);
+  }
+
+  // 自发自收一帧：自环模式下 ss=1 才会把帧送回自己的 RX 队列
+  bool selfLoopFrame(uint32_t id, const uint8_t *data, uint8_t dlc) override {
+    if (!installed || dlc > 8) return false;
+    twai_message_t m = {};
+    m.identifier = id & 0x7FF;
+    m.extd = 0;
+    m.rtr = 0;
+    m.data_length_code = dlc;
+    // 关键位：twai_message_t 里 ss 与 self 是两个不同的位
+    //   ss   = Single Shot（失败不重传）
+    //   self = Self Reception Request（自发自收，回环必须置这个）
+    // 置错成 ss 时 twai_transmit 会成功返回，但帧永远进不了自己的 RX 队列。
+    m.self = 1;
+    m.ss = 1;                    // 空台架也别重传
+    if (data) memcpy(m.data, data, dlc);
+    if (twai_transmit(&m, pdMS_TO_TICKS(20)) != ESP_OK) {
+      twai_clear_transmit_queue();
+      return false;
+    }
+    // 等 TX 队列排空（自环不需要 ACK，正常几十微秒）
+    twai_status_info_t si;
+    uint32_t t0 = millis();
+    while (millis() - t0 < 80) {
+      if (twai_get_status_info(&si) == ESP_OK && si.msgs_to_tx == 0) break;
+      delay(2);
+    }
+    return true;
+  }
+
+  // 自检诊断：回环不通用它看控制器到底停在哪一步（状态/队列/错误计数）
+  void selfTestInfo(String &out) override {
+    out += "  TWAI mode=";
+    out += (mode == BUSMODE_LOOPBACK) ? "self-test(NO_ACK)" :
+           (mode == BUSMODE_LISTEN ? "listen-only" : "normal");
+    out += " installed=";
+    out += installed ? "1" : "0";
+    if (installed) {
+      // 硬件真相：STM 是否真的置上了、RX FIFO 里有没有待取帧。
+      // rbs=1 但驱动没交帧 => 取帧路径问题；rbs=0 => 帧根本没回送。
+      twai_dev_t *hw = &TWAI;
+      out += " stm=";
+      out += hw->mode_reg.stm ? "1" : "0";
+      out += " rm=";
+      out += hw->mode_reg.rm ? "1" : "0";
+      out += " rbs=";
+      out += hw->status_reg.rbs ? "1" : "0";
+      out += " rmc=";
+      out += String((unsigned long)hw->rx_message_counter_reg.rmc);
+    }
+    if (!installed) { out += "  (驱动未安装)\n"; return; }
+    twai_status_info_t si;
+    if (twai_get_status_info(&si) != ESP_OK) { out += "  status 读取失败\n"; return; }
+    out += "  state=";
+    switch (si.state) {
+      case TWAI_STATE_STOPPED:    out += "STOPPED"; break;
+      case TWAI_STATE_RUNNING:    out += "RUNNING"; break;
+      case TWAI_STATE_BUS_OFF:    out += "BUS_OFF"; break;
+      case TWAI_STATE_RECOVERING: out += "RECOVERING"; break;
+      default:                    out += "?"; break;
+    }
+    out += "  TEC=";
+    out += String((unsigned long)si.tx_error_counter);
+    out += " REC=";
+    out += String((unsigned long)si.rx_error_counter);
+    out += " msgs_to_tx=";
+    out += String((unsigned long)si.msgs_to_tx);
+    out += " msgs_to_rx=";
+    out += String((unsigned long)si.msgs_to_rx);
+    out += " tx_failed=";
+    out += String((unsigned long)si.tx_failed_count);
+    out += "\n";
   }
 
   bool timingFor(uint32_t br) {
@@ -78,6 +205,7 @@ public:
       default: return false;
     }
     tcfg.prop_seg = 0;
+    quantaHz = tcfg.quanta_resolution_hz;
     return true;
   }
 
@@ -94,9 +222,18 @@ public:
                        TWAI_ALERT_BUS_RECOVERED;
     twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
 
+    // 重入安全：!BUSUP / setMode / setBitrate 都会再走 begin()。
+    // 之前只在 install 失败后才 uninstall，而 install 失败时控制器可能仍处于 start 状态，
+    // uninstall 会连带着把驱动弄成半死（present 变 0）—— 必须先 stop 再 uninstall。
+    if (installed) {
+      twai_stop();
+      twai_driver_uninstall();
+      installed = false;
+      vTaskDelay(pdMS_TO_TICKS(20));
+    }
     esp_err_t err = twai_driver_install(&g, &tcfg, &f);
     if (err != ESP_OK) {
-      // 已安装则先卸载再试（改波特率路径）
+      twai_stop();
       twai_driver_uninstall();
       vTaskDelay(pdMS_TO_TICKS(20));
       err = twai_driver_install(&g, &tcfg, &f);
