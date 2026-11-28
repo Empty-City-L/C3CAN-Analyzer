@@ -420,5 +420,24 @@ class TestAckSemantics(unittest.TestCase):
         self.assertNotIn("接收路径有问题", self.cmd)
 
 
+class TestCounterReset(unittest.TestCase):
+    """错误计数器必须先清零：残留 128 会把"空台架"读成"有 ACK"。"""
+
+    def setUp(self):
+        self.mcp = read(FW / "bus_mcp.cpp")
+        self.twai = read(FW / "bus_twai.cpp")
+
+    def test_twai_clears_before_probe(self):
+        self.assertIn("tx_error_counter || si.rx_error_counter", self.twai)
+        i = self.twai.index("void ackProbe")
+        seg = self.twai[i:i + 1600]
+        self.assertIn("twai_stop();", seg)
+        self.assertIn("twai_start();", seg)
+        # 清零必须发生在「真正读数」之前（开头那句是参数归零，不算读数）
+        read_at = seg.index("tecBefore = (uint8_t)(si.tx_error_counter")
+        self.assertLess(seg.index("twai_start();"), read_at,
+                        "清零必须在读取 tecBefore 之前")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

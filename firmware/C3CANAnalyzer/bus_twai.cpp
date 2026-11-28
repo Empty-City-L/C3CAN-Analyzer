@@ -38,6 +38,18 @@ public:
     if (!installed) return;
     twai_status_info_t si;
     if (twai_get_status_info(&si) != ESP_OK) return;
+
+    // 关键：先把错误计数清零。TWAI 的 TEC/REC 是硬件自动维护的，
+    // 驱动没有"清零"API；而在 RECOVERING/BUS_OFF 之间来回时旧值会一直挂着。
+    // 不清零就会读到上一轮的 128，于是"探测前后不变"被误判成"有人 ACK"。
+    // 做法：stop → start 让控制器从 stopped 重新初始化错误计数（IDF 语义）。
+    if (si.tx_error_counter || si.rx_error_counter) {
+      twai_stop();
+      vTaskDelay(pdMS_TO_TICKS(5));
+      twai_start();
+      vTaskDelay(pdMS_TO_TICKS(5));
+      if (twai_get_status_info(&si) != ESP_OK) return;
+    }
     tecBefore = (uint8_t)(si.tx_error_counter > 255 ? 255 : si.tx_error_counter);
 
     bool prevOs = txOneShot;
