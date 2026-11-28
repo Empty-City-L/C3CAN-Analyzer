@@ -405,7 +405,8 @@ class TestAckSemantics(unittest.TestCase):
         self.assertIn("wr(R_REC, 0)", seg)
 
     def test_ack_means_peer_alive(self):
-        self.assertIn("bi.bus[i].ackSeen = sent && !tecMoved;", self.cmd)
+        # ACK 判读必须同时排除"发送没完成"这种情况（txStuck 时 TEC 不动是必然的）
+        self.assertIn("bi.bus[i].ackSeen = sent && !stuck && !tecMoved;", self.cmd)
 
     def test_peer_silent_is_not_failure(self):
         self.assertIn("peerSilent", self.app_h)
@@ -437,6 +438,40 @@ class TestCounterReset(unittest.TestCase):
         read_at = seg.index("tecBefore = (uint8_t)(si.tx_error_counter")
         self.assertLess(seg.index("twai_start();"), read_at,
                         "清零必须在读取 tecBefore 之前")
+
+
+class TestTxStuck(unittest.TestCase):
+    """发送没完成时，绝不能说"有 ACK" —— 实测换成悬空 RX 也一样 TEC 不动。"""
+
+    def setUp(self):
+        self.cmd = read(FW / "cmd.cpp")
+        self.app_h = read(FW / "app.h")
+        self.twai = read(FW / "bus_twai.cpp")
+        self.bus = read(FW / "bus.h")
+
+    def test_twai_uses_queue_drain(self):
+        self.assertIn("msgs_to_tx", self.twai)
+        self.assertIn("drained", self.twai)
+        self.assertIn("sent = queued && drained", self.twai)
+
+    def test_txstuck_flag_plumbed(self):
+        for s in ("txStuck", "tx_stuck"):
+            self.assertIn(s, self.cmd)
+        self.assertIn("txStuck", self.app_h)
+        self.assertIn("txStuck", self.bus)
+
+    def test_txstuck_precedes_send_failure(self):
+        # 分支顺序：txStuck 必须排在 !sent 之前，否则会报成"发送缓冲提交失败"
+        i_stuck = self.cmd.index("} else if (txStuck) {")
+        i_sent = self.cmd.index("} else if (!sent) {")
+        self.assertLess(i_stuck, i_sent, "txStuck 分支必须早于 !sent")
+
+    def test_ack_requires_not_stuck(self):
+        self.assertIn("sent && !stuck && !tecMoved", self.cmd)
+
+    def test_pinset_runtime_remap(self):
+        self.assertIn('if (cmd == "!PINSET")', self.cmd)
+        self.assertIn("bool setPins(uint8_t tx, uint8_t rx)", self.bus)
 
 
 if __name__ == "__main__":

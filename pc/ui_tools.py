@@ -146,6 +146,8 @@ class ToolsPanel(ttk.Frame):
                    command=self._regs).pack(side="left", padx=(6, 2))
         ttk.Button(p1, text="SPI自检", width=7,
                    command=self._spitest).pack(side="left", padx=2)
+        ttk.Button(p1, text="引脚实测", width=9,
+                   command=self._pins).pack(side="left", padx=2)
         ttk.Label(p1, text="空台架无人 ACK 时 TEC 0→128 属正常",
                   style="Dim.TLabel").pack(side="left", padx=6)
 
@@ -333,6 +335,11 @@ class ToolsPanel(ttk.Frame):
         self.app.link.send_cmd("!REG,%s" % self.var_pbus.get())
         self.log("[REG] bus=%s 已请求" % self.var_pbus.get())
 
+    def _pins(self) -> None:
+        """!PINS —— 直接量引脚电平，绕开 TEC 推断（判断 RX 是否被外部拉低）"""
+        self.app.link.send_cmd("!PINS")
+        self.log("[PINS] 引脚实测（RX 空闲应为高；只它低=被外部拉低）")
+
     def _spitest(self) -> None:
         """!SPITEST —— 逐位 SPI / 模式切换自检（会短暂破坏该路配置）"""
         bus = self.var_pbus.get()
@@ -408,7 +415,8 @@ class ToolsPanel(ttk.Frame):
                      % (lvl, obj.get("bus", "?"), obj.get("frames"),
                         obj.get("noise"), obj.get("tecBefore"),
                         obj.get("tecAfter"), obj.get("rec"), obj.get("sent"),
-                        "在线" if obj.get("peer_alive") else "无"))
+                        "发送未完成" if obj.get("tx_stuck")
+                        else ("在线" if obj.get("peer_alive") else "无")))
             if obj.get("verdict"):
                 self.log("   判定: %s" % obj.get("verdict"))
             txt = obj.get("text")
@@ -445,7 +453,9 @@ class ToolsPanel(ttk.Frame):
                 else:
                     loop_txt = "通" if b.get("loopback") else "断"
                 # ACK 的语义是"线上有活着的对端"，不是"对端在发帧"
-                if b.get("ack"):
+                if b.get("tx_stuck"):
+                    ack_txt = "无效(发送未完成)"
+                elif b.get("ack"):
                     ack_txt = "在线未发帧" if b.get("ack_unknown") else "有"
                 else:
                     ack_txt = "无(空台架)"

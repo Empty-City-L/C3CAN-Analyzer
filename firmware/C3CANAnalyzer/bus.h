@@ -53,6 +53,28 @@ public:
   // 回环自检诊断：回环不通时必须能看出控制器停在哪（TWAI 尤其需要，
   // 它的模式是 install 时固定的，配置错了只能靠状态判读）
   virtual void selfTestInfo(String &out) { out += "  (no selftest info)\n"; }
+  // 直接量物理引脚电平（TWAI 用：悬空 RX 会被读成显性，导致"永远有 ACK"的假象）
+  virtual void pinProbe(String &out) { out += "  (no pin probe for this driver)\n"; }
+  // 运行期换脚（TWAI 专用）：换完立刻重装驱动并恢复原波特率
+  virtual bool setPins(uint8_t tx, uint8_t rx) { (void)tx; (void)rx; return false; }
+  // 上一次 ACK 探测里发送队列是否卡住（TWAI 专用：卡住时 TEC 不动，不能据此判 ACK）
+  virtual bool txStuck() { return false; }
+  virtual uint8_t txPin() { return 0xFF; }
+  virtual uint8_t rxPin() { return 0xFF; }
+  // 量任意 GPIO 的空闲电平（上拉输入），做"这根脚是不是被外部拉低"的对照
+  virtual void measurePin(uint8_t pin, uint32_t &high, uint32_t &low, int8_t &first) {
+    pinMode(pin, INPUT_PULLUP);
+    delay(2);
+    high = low = 0;
+    first = -1;
+    for (int i = 0; i < 200; i++) {
+      int v = digitalRead(pin);
+      if (first < 0) first = (int8_t)v;
+      if (v) high++; else low++;
+      delayMicroseconds(400);
+    }
+    pinMode(pin, INPUT);
+  }
   // 进/出"控制器内部自环"窗口。MCP 用 LOOPBACK 模式（setMode 已覆盖），
   // TWAI 必须直接改 MOD.STM 位（IDF 的 NO_ACK 在 C3 上不产生回环）。
   // 返回 false 表示该驱动不支持/切换失败。

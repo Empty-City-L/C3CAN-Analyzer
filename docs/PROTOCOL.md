@@ -80,6 +80,8 @@
 | `!LOOP` | `<bus>` | **单路控制器回环**：不接总线也能验 SPI / 控制器 / 位时序 |
 | `!BUSUP` | `[bitrate]` | 三路整体重建（重新探测片数并重新初始化） |
 | `!XTAL` | `<bus>,<hz>` | 现场改正 MCP 晶振认定（8000000 / 16000000），立即重建 CNF |
+| `!PINS` | `[,bus]` | **引脚电平实测**（绕开 TEC 推断）：TWAI 量 RX 空闲电平，MCP 量 MISO；再附带 5 个空闲脚做对照 |
+| `!PINSET` | `<tx_gpio>,<rx_gpio>` | 运行期换 TWAI 引脚（验证某脚是否被外部拉低），换完自动重装驱动 |
 | `!SNAP` | `start|stop|dump` | 快照抓包到 RTT/串口辅助缓冲 |
 | `!CLEAR` | — | 清统计与环形缓冲 |
 | `!RESET` | — | 软复位 |
@@ -124,6 +126,7 @@
 | POST | `/api/bench` | `{"sec":20,"profile":"3can"}` —— 3CAN 全量自检，**耗时 = sec 秒**，客户端超时要 ≥ sec+5s |
 | POST | `/api/bench3` | 同 `/api/bench`（别名，语义更明确） |
 | GET | `/api/businfo` | 三路拓扑速览 |
+| GET | `/api/pins` | 引脚电平实测（同 `!PINS`） |
 | POST | `/api/loop` | `{"bus":"B"}` 单路控制器回环 |
 | POST | `/api/xtal` | `{"bus":"B","hz":16000000}` 改正 MCP 晶振 |
 | POST | `/api/busup` | `{"bitrate":500000}` 三路整体重建 |
@@ -216,6 +219,10 @@ MOD.STM 已置、`twai_transmit` 返回 OK，但 TX 队列推不动、RBS 恒为
      - `ack=true, ack_unknown=true`：**对端活着但没开注入**（一帧不发）。这不是故障。
      - `ack=false`：真的没人应答 = 空台架（或对端没上电 / 波特率不符）。
    - MCP 的 TEC/REC **只能在 CONFIG 模式清零**，否则会卡在 128 导致"假 ACK"，驱动已处理。
+   - **`tx_stuck`：发送队列没排空 = 帧根本没离开控制器**，此时「有没有 ACK」这个问题
+     本身不成立。实测把 TWAI 的 RX 换到悬空 GPIO4 也照样 `msgs_to_tx` 恒为 3、TEC 恒为 0 ——
+     按 TEC 判就会得出"有 ACK"的假象。判据改为看 `msgs_to_tx` 是否归零。
+     `tx_stuck=true` 时该路一律记 `ack=false`，并在报告里明确写「发送未完成」。
    - 单机台架 `total_rx` 恒为 0 属正常（没有第二个节点），报告会给 `[NOTE]` 而不是 `[FAIL]`。
 
 `triple_pass = (active_buses>=3) && (每一路"可自环的"都回环通) && crosstalk==0 && (total_rx>0 || 任一路拿到 ACK)`。

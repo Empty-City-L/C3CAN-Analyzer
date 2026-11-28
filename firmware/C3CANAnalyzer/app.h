@@ -101,6 +101,8 @@ struct ProbeInfo {
   bool     sent = false;
   // 发送成功且有 ACK，但静听一帧都没收到 —— 对端活着却不发帧（不是本机故障）
   bool     peerSilent = false;
+  // 发送根本没完成（队列没排空）—— 此时"有没有 ACK"无从判断，不能说"有对端"
+  bool     txStuck = false;
   String   verdict;         // 一句话结论
   String   level;           // ok / warn / fail
   String   text;            // 完整人类可读报告
@@ -140,6 +142,7 @@ struct BusBench {
   uint8_t  tec = 0, rec = 0;
   bool     ackSeen = false;     // 发一帧后 TEC 未涨且收到过帧 = 真的有人在应答
   bool     ackUnknown = false;  // 帧发出去了但线上既无应答也无帧 —— 空台架，无法判读
+  bool     txStuck = false;     // 发送队列卡住：帧没出去，ACK 判读无效
 
   String   note;
 };

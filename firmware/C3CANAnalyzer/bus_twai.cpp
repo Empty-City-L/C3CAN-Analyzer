@@ -25,12 +25,35 @@ public:
   // TWAI 用芯片内部时钟源（quanta_resolution_hz），没有外部晶振可设。
   // 这里回报当前量化频率，状态里和 MCP 的 xtal 并列显示，便于确认"这路不是晶振问题"。
   uint32_t quantaHz = 8000000;
+  // 运行期可改的 TWAI 引脚。C 路 RX 实测持续为低(显性)，需要现场换脚验证是
+  // "外部把 GPIO1 拉低" 还是 "控制器/引脚本身有问题" —— 重烧固件太慢，做成可改的。
+  uint8_t pinTx = PIN_TWAI_TX;
+  uint8_t pinRx = PIN_TWAI_RX;
+
+  // 换脚：卸驱动 -> 改引脚 -> 重装。返回是否成功。
+  bool setPins(uint8_t tx, uint8_t rx) override {
+    if (tx == pinTx && rx == pinRx) return true;
+    if (installed) { twai_stop(); twai_driver_uninstall(); installed = false; vTaskDelay(pdMS_TO_TICKS(20)); }
+    pinTx = tx;
+    pinRx = rx;
+    return begin(bitrate);
+  }
+  uint8_t txPin() override { return pinTx; }
+  uint8_t rxPin() override { return pinRx; }
+
+
   uint32_t refClockHz() override { return quantaHz; }
   bool setRefClock(uint32_t hz) override {
     (void)hz;
     return false;   // 内部时钟，不接受外部指定
   }
 
+  // TWAI 的 ACK 判读必须靠"发送队列是否排空"，不能靠 TEC。
+  // 实测（RX 换到悬空 GPIO4 也照旧）：msgs_to_tx 恒为 3 不下降、TEC 恒为 0。
+  // 说明帧压根没从控制器发出去，TEC 自然不动 —— 而此时按 TEC 判就会得出
+  // "有人 ACK"，完全是假象。判据改为：
+  //   队列排空(msgs_to_tx 归 0)  -> 帧真的上了总线
+  //   否则                       -> 发送根本没完成，ACK 无从谈起
   void ackProbe(uint8_t &tecBefore, uint8_t &tecAfter,
                 uint8_t &recAfter, bool &sent) override {
     tecBefore = tecAfter = recAfter = 0;
@@ -39,10 +62,12 @@ public:
     twai_status_info_t si;
     if (twai_get_status_info(&si) != ESP_OK) return;
 
-    // 关键：先把错误计数清零。TWAI 的 TEC/REC 是硬件自动维护的，
-    // 驱动没有"清零"API；而在 RECOVERING/BUS_OFF 之间来回时旧值会一直挂着。
-    // 不清零就会读到上一轮的 128，于是"探测前后不变"被误判成"有人 ACK"。
-    // 做法：stop → start 让控制器从 stopped 重新初始化错误计数（IDF 语义）。
+    // 先清空残留队列，避免上一轮卡住的帧干扰
+    twai_clear_transmit_queue();
+    vTaskDelay(pdMS_TO_TICKS(5));
+    if (twai_get_status_info(&si) != ESP_OK) return;
+
+    // 错误计数有残留 -> stop/start 让控制器重新初始化
     if (si.tx_error_counter || si.rx_error_counter) {
       twai_stop();
       vTaskDelay(pdMS_TO_TICKS(5));
@@ -51,25 +76,35 @@ public:
       if (twai_get_status_info(&si) != ESP_OK) return;
     }
     tecBefore = (uint8_t)(si.tx_error_counter > 255 ? 255 : si.tx_error_counter);
+    uint32_t queueBefore = si.msgs_to_tx;
 
     bool prevOs = txOneShot;
     txOneShot = false;
     uint8_t probe[8] = {0x5A, 0xA5, 0x5A, 0xA5, 0x5A, 0xA5, 0x5A, 0xA5};
-    sent = send(0x7FF, 8, probe, false, false);
-    for (int k = 0; k < 24; k++) {
-      if (twai_get_status_info(&si) == ESP_OK) {
-        tecAfter = (uint8_t)(si.tx_error_counter > 255 ? 255 : si.tx_error_counter);
-        if (tecAfter >= 128) break;
-      }
+    bool queued = send(0x7FF, 8, probe, false, false);
+
+    // 观察队列是否排空；排空才说明帧真的发出去了
+    bool drained = false;
+    for (int k = 0; k < 30; k++) {
+      if (twai_get_status_info(&si) != ESP_OK) break;
+      if (si.msgs_to_tx <= queueBefore) { drained = true; break; }
+      if (si.tx_error_counter >= 128) break;      // 无 ACK，控制器已经在报错
       delay(10);
     }
     if (twai_get_status_info(&si) == ESP_OK) {
       tecAfter = (uint8_t)(si.tx_error_counter > 255 ? 255 : si.tx_error_counter);
       recAfter = (uint8_t)(si.rx_error_counter > 255 ? 255 : si.rx_error_counter);
+      // 队列没排空 = 发送未完成，不能当成"发了帧"
+      sent = queued && drained;
     }
+    txQueueStuck = !drained;
     twai_clear_transmit_queue();
     txOneShot = prevOs;
   }
+
+  // 上一次探测里发送队列是否卡住（上位机/自检要据此给出正确结论）
+  bool txQueueStuck = false;
+  bool txStuck() override { return txQueueStuck; }
 
   bool setOneShot(bool on) override { txOneShot = on; return true; }
   bool oneShotEnabled() override { return txOneShot; }
@@ -152,6 +187,28 @@ public:
     return true;
   }
 
+  // 直接量 RX 引脚的电气状态，绕开"靠 TEC 推断"这条不可靠路径。
+  // 悬空的高阻脚会被读成任意电平（常常是显性低），此时控制器眼里永远有 ACK。
+  void pinProbe(String &out) override {
+    // 把 TWAI 卸掉，让 GPIO 回到普通输入，才能读真实电平
+    bool wasInstalled = installed;
+    if (wasInstalled) { twai_stop(); twai_driver_uninstall(); installed = false; }
+    uint32_t high = 0, low = 0;
+    int8_t first = -1;
+    measurePin(pinRx, high, low, first);
+    char b[240];
+    const char *verdict;
+    if (low > 180) verdict = "RX 持续为低(显性) —— 引脚被拉低/收发器无供电/接反，控制器会永远认为有人 ACK";
+    else if (low > 20) verdict = "RX 有跳变 —— 线上有信号，或引脚悬空受干扰";
+    else verdict = "RX 持续为高(隐性) —— 正常空闲电平";
+    snprintf(b, sizeof(b),
+             "  GPIO%d(RX) 电平: 高=%lu 低=%lu/200  起始=%d  -> %s\n",
+             (int)pinRx, (unsigned long)high, (unsigned long)low,
+             (int)first, verdict);
+    out += b;
+    if (wasInstalled) { begin(bitrate); setMode(BUSMODE_NORMAL); }
+  }
+
   // 自检诊断：回环不通用它看控制器到底停在哪一步（状态/队列/错误计数）
   void selfTestInfo(String &out) override {
     out += "  TWAI mode=";
@@ -225,7 +282,7 @@ public:
     if (!timingFor(br)) return false;
 
     twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT(
-        (gpio_num_t)PIN_TWAI_TX, (gpio_num_t)PIN_TWAI_RX, hwMode());
+        (gpio_num_t)pinTx, (gpio_num_t)pinRx, hwMode());
     g.tx_queue_len = 24;
     g.rx_queue_len = 32;
     g.alerts_enabled = TWAI_ALERT_BUS_OFF | TWAI_ALERT_ERR_PASS |

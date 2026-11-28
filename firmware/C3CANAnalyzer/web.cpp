@@ -349,6 +349,25 @@ static void hXtal() {
                    (gBus[bus] ? gBus[bus]->refClockHz() : 0) + "}");
 }
 
+// 引脚电平实测
+static void hPins() {
+  String out;
+  out += "=== 引脚实测（绕开 TEC 推断）===\n";
+  for (int i = 0; i < 3; i++) {
+    CanBus *b = gBus[i];
+    if (!b) continue;
+    out += "BUS "; out += busName((uint8_t)i);
+    out += " ("; out += b->driverName(); out += ")\n";
+    b->pinProbe(out);
+    out += "\n";
+  }
+  JsonDocument o;
+  o["text"] = out;
+  String s;
+  serializeJson(o, s);
+  sendJson(200, s);
+}
+
 // 单路回环
 static void hLoop() {
   JsonDocument d;
@@ -443,6 +462,7 @@ void webBegin() {
   server.on("/api/xtal", HTTP_POST, hXtal);
   server.on("/api/busup", HTTP_POST, hBusUp);
   server.on("/api/loop", HTTP_POST, hLoop);
+  server.on("/api/pins", HTTP_GET, hPins);
   server.on("/api/snapshot", HTTP_POST, hSnapshot);
   server.on("/api/clear", HTTP_POST, hClear);
   server.on("/api/reset", HTTP_POST, hReset);

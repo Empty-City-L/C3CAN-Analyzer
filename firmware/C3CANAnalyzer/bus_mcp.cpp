@@ -648,6 +648,21 @@ public:
 
   // 回环只用原始模式切换，不碰 setMode（它会在 CONFIG 里重写 RXB 与 CNF）。
   // 反之前一版用 setMode(LOOPBACK) 会把 CNF 重写一遍，导致自检后那一路配置错乱。
+  // MCP 侧同样量一下 MISO：无片/未供电时它会被上拉读成稳定高，
+  // 而"CS 接错到别的脚"则表现为读到的值随其它片动作变化。
+  void pinProbe(String &out) override {
+    uint32_t high = 0, low = 0;
+    for (int i = 0; i < 200; i++) {
+      if (digitalRead(PIN_MISO)) high++; else low++;
+      delayMicroseconds(300);
+    }
+    char b[200];
+    snprintf(b, sizeof(b),
+             "  GPIO%d(MISO) 空闲: 高=%lu 低=%lu/200  CS=GPIO%d\n",
+             (int)PIN_MISO, (unsigned long)high, (unsigned long)low, (int)csPin);
+    out += b;
+  }
+
   bool beginSelfTest() override {
     if (!present) return false;
     // 实测：上电后第一次切 loopback 经常"写进去但没生效"（CANSTAT 仍读回 0=normal），

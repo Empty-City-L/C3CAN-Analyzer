@@ -163,6 +163,7 @@ String probeBus(uint8_t bus, uint32_t ms, ProbeInfo *info) {
   uint8_t tecBefore = 0, tecAfter = 0, recAfter = 0;
   bool sent = false;
   b->ackProbe(tecBefore, tecAfter, recAfter, sent);
+  bool txStuck = b->txStuck();
   uint8_t tec1 = tecAfter, rec1 = recAfter, eflg = b->st.eflg;
   snprintf(line, sizeof(line), "[发1帧] 提交=%d TEC:%u->%u REC=%u EFLG=0x%02X\n",
            (int)sent, tecBefore, tecAfter, recAfter, eflg);
@@ -188,6 +189,18 @@ String probeBus(uint8_t bus, uint32_t ms, ProbeInfo *info) {
   } else if (tec1 > tecBefore) {
     verdict = "发送后 TEC 上升但未到 128 -> 无 ACK 或对端报错，多半对端未上电/波特率不符。";
     level = "warn";
+  } else if (txStuck) {
+    // 发送队列没排空 = 帧根本没离开控制器。此时 TEC 不动是必然的，
+    // 绝不能据此说"有人 ACK"（实测把 RX 换成悬空脚也照样不动）。
+    verdict = "发送未完成：TX 队列一直排不空 —— 帧没有真正离开控制器，"
+              "所以「有没有 ACK」这个问题本身不成立（换成悬空 RX 脚也一样，已实测）。"
+              "故障在发送侧，不在对端。排查顺序："
+              "1) 收发器 TXD 是否真的接到本路 TX 脚（GPIO0）；"
+              "2) 收发器 VCC 是否真有电（万用表量）；"
+              "3) 收发器 STB/EN/RS 使能脚电平是否符合手册；"
+              "4) !PINS 看 RX 空闲是否为本该的高(隐性)；"
+              "5) 该路 TX 脚被别的外设占用时也会这样。";
+    level = "fail";
   } else if (!sent) {
     verdict = "发送缓冲提交失败 -> 通道被隔离 / listen-only / 发送队列满。";
   } else if (tec1 == 0 && got > 0) {
@@ -215,6 +228,7 @@ String probeBus(uint8_t bus, uint32_t ms, ProbeInfo *info) {
   if (info) {
     // 有 ACK 但对方不发帧：对端活着、只是没开注入。不是本机故障。
     info->peerSilent = (sent && tec1 == 0 && got == 0);
+    info->txStuck = txStuck;
     info->frames = got;
     info->noise = noise;
     info->tecBefore = tecBefore;
@@ -559,9 +573,12 @@ String benchRun3(uint32_t seconds, uint8_t profile, BenchInfo *info) {
       // TEC 不涨 = 有人打了 ACK 位 = 线上确实有活着的对端（ACK 是对端收完帧才驱动的）。
       // 之前要求"还得收到过帧"才算 ackSeen，会把「对端活着但没开注入」误判成"无应答"，
       // 于是整机被判成空台架 —— 方向完全反了。
+      // 发送没完成时，"TEC 不动"完全不能说明有人 ACK（帧根本没出去）。
+      bool stuck = b->txStuck();
       bool tecMoved = (t2 != t1);
-      bi.bus[i].ackSeen = sent && !tecMoved;
-      bi.bus[i].ackUnknown = sent && !tecMoved && bi.bus[i].rx == 0;  // 有 ACK 但对方不发帧
+      bi.bus[i].txStuck = stuck;
+      bi.bus[i].ackSeen = sent && !stuck && !tecMoved;
+      bi.bus[i].ackUnknown = sent && !stuck && !tecMoved && bi.bus[i].rx == 0;
       bi.bus[i].tec = t2;
       bi.bus[i].rec = r2;
     }
@@ -572,9 +589,11 @@ String benchRun3(uint32_t seconds, uint8_t profile, BenchInfo *info) {
              "  BUS %s : RX+%lu TX+%lu TEC=%u REC=%u ACK=%s ID数=%lu%s\n",
              busName((uint8_t)i), (unsigned long)bi.bus[i].rx,
              (unsigned long)bi.bus[i].tx, bi.bus[i].tec, bi.bus[i].rec,
-             bi.bus[i].ackSeen
-                 ? (bi.bus[i].ackUnknown ? "有对端(不发帧)" : "有应答")
-                 : "无应答(空台架)",
+             bi.bus[i].txStuck
+                 ? "无效(发送未完成)"
+                 : (bi.bus[i].ackSeen
+                        ? (bi.bus[i].ackUnknown ? "有对端(不发帧)" : "有应答")
+                        : "无应答(空台架)"),
              (unsigned long)bi.bus[i].ids,
              bi.bus[i].present ? "" : " [控制器未就绪]");
     o += line;
@@ -823,6 +842,7 @@ String benchJson(const BenchInfo &bi, const String &text) {
     o["rec"] = b.rec;
     o["ack"] = b.ackSeen;
     o["ack_unknown"] = b.ackUnknown;
+    o["tx_stuck"] = b.txStuck;
     o["pass"] = (b.enabled && b.present && b.ok &&
                  (b.loopApplicable ? b.loopEcho : true));
     JsonArray leak = o["crosstalk"].to<JsonArray>();
@@ -1191,8 +1211,9 @@ CmdResult cmdExec(const String &rawLine) {
     doc["tecAfter"] = pi.tecAfter;
     doc["rec"] = pi.rec;
     doc["sent"] = pi.sent;
-    doc["peer_alive"] = pi.sent && pi.tecAfter == 0;
+    doc["peer_alive"] = pi.sent && pi.tecAfter == 0 && !pi.txStuck;
     doc["peer_silent"] = pi.peerSilent;
+    doc["tx_stuck"] = pi.txStuck;
     doc["bus"] = busName(bus);
     String out; serializeJson(doc, out);
     r.json = out;
@@ -1279,6 +1300,69 @@ CmdResult cmdExec(const String &rawLine) {
              ",\"bus\":\"" + busName(bus) +
              "\",\"before\":" + before + ",\"now\":" + gBus[bus]->refClockHz() +
              ",\"bitrate\":" + gBus[bus]->bitrate + "}";
+    if (!ok) r.ok = false;
+    return r;
+  }
+
+  // ---- !PINS[,bus] 直接量物理引脚电平（不靠 TEC 推断）----
+  // 悬空的 RX/MISO 会被读成任意电平；TWAI 的 RX 若持续为低(显性)，
+  // 控制器会永远认为有人 ACK —— 这是"没接东西却报有对端"的头号原因。
+  if (cmd == "!PINS") {
+    String out;
+    int only = -1;
+    if (n >= 2) only = busIndexFromChar(parts[1][0]);
+    if (only == 0xFF) only = -1;
+    out += "=== 引脚实测（绕开 TEC 推断）===\n";
+    for (int i = 0; i < 3; i++) {
+      if (only >= 0 && i != only) continue;
+      CanBus *b = gBus[i];
+      if (!b) continue;
+      out += "BUS "; out += busName((uint8_t)i);
+      out += " ("; out += b->driverName();
+      if (b->rxPin() != 0xFF) {
+        out += "  TX=GPIO"; out += String((int)b->txPin());
+        out += " RX=GPIO"; out += String((int)b->rxPin());
+      }
+      out += ")\n";
+      b->pinProbe(out);
+      out += "\n";
+    }
+    // 对照：量几根空闲脚。若只有 TWAI 的 RX 低、其它空闲脚都是高，
+    // 说明是外部把 RX 拉低了（接反/开漏/短路），不是芯片或配置问题。
+    if (only < 0) {
+      out += "=== 空闲脚对照（都应有上拉=高）===\n";
+      const uint8_t spare[] = {3, 4, 20, 21, 9};
+      for (uint8_t k = 0; k < sizeof(spare); k++) {
+        uint32_t hi = 0, lo = 0; int8_t first = -1;
+        gBus[2]->measurePin(spare[k], hi, lo, first);
+        char lb[120];
+        snprintf(lb, sizeof(lb), "  GPIO%-2d: 高=%lu 低=%lu/200\n",
+                 (int)spare[k], (unsigned long)hi, (unsigned long)lo);
+        out += lb;
+      }
+      out += "\n";
+    }
+    JsonDocument doc;
+    doc["text"] = out;
+    String s; serializeJson(doc, s);
+    r.json = s;
+    return r;
+  }
+
+  // ---- !PINSET,tx,rx 现场换 TWAI 引脚（验证 C 路 RX 是否被外部拉低）----
+  if (cmd == "!PINSET") {
+    if (n < 3) { r.ok = false; r.json = "usage !PINSET,tx_gpio,rx_gpio"; return r; }
+    uint8_t tx = (uint8_t)parts[1].toInt();
+    uint8_t rx = (uint8_t)parts[2].toInt();
+    CanBus *b = gBus[2];
+    if (!b) { r.ok = false; r.json = "bus C not registered"; return r; }
+    bool ok = b->setPins(tx, rx);
+    // 换完立刻量新 RX 脚，直接看电平对不对
+    String detail;
+    b->pinProbe(detail);
+    r.json = String("{\"ok\":") + (ok ? "true" : "false") +
+             ",\"tx\":" + tx + ",\"rx\":" + rx +
+             ",\"bitrate\":" + b->bitrate + "}";
     if (!ok) r.ok = false;
     return r;
   }
