@@ -99,6 +99,8 @@ struct ProbeInfo {
   uint32_t noise = 0;       // 静听期间的伪帧
   uint8_t  tecBefore = 0, tecAfter = 0, rec = 0;
   bool     sent = false;
+  // 发送成功且有 ACK，但静听一帧都没收到 —— 对端活着却不发帧（不是本机故障）
+  bool     peerSilent = false;
   String   verdict;         // 一句话结论
   String   level;           // ok / warn / fail
   String   text;            // 完整人类可读报告

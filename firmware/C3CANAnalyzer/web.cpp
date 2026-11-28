@@ -261,6 +261,8 @@ static void hProbe() {
   o["tecAfter"] = pi.tecAfter;
   o["rec"] = pi.rec;
   o["sent"] = pi.sent;
+  o["peer_alive"] = pi.sent && pi.tecAfter == 0;
+  o["peer_silent"] = pi.peerSilent;
   o["bus"] = busName(bus);
   String s;
   serializeJson(o, s);

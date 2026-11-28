@@ -194,9 +194,17 @@ String probeBus(uint8_t bus, uint32_t ms, ProbeInfo *info) {
     verdict = "发送成功、TEC 稳定在 0，且静听收到过帧 -> 对端存在并给了 ACK，链路正常。";
     level = "ok";
   } else if (tec1 == 0) {
-    verdict = "TEC 未变化，但静听期间也没收到任何帧 —— 无法判定。"
-              "常见原因：收发器未接/未供电（TWAI 侧）、或本机处于回环模式。";
-    level = "warn";
+    // TEC 保持 0 = 有人在这帧的 ACK 位上打了显性位。
+    // ACK 位是对端收完整帧之后驱动的，所以这恰恰证明：
+    //   本路 TX → 收发器 → 总线 → 对端 RX 这条链是通的，而且对端是活着的。
+    // 静听收不到帧只能说明"对端不发帧"，而不是本机接收坏了。
+    // 这两种情况的处理方式完全相反，必须分开说。
+    verdict = "发送成功且收到 ACK（TEC 保持 0）—— 物理层与对端都正常，"
+              "但对端在静听窗口里一帧都没发。这是「对端活着但不注入」的状态，"
+              "不是本机接收故障（本机接收可用 !LOOP 单独验证）。"
+              "要让它开始发帧：检查对端注入开关（T2CAN 网页 NAG enabled / method=TSL9 / "
+              "window=AP_SESSION），或本机先用 !SIM 灌报文把它叫醒。";
+    level = "ok";
   } else {
     verdict = "无明确特征，请检查接线与终端电阻（整段应为 60Ω）。";
     level = "warn";
@@ -205,6 +213,8 @@ String probeBus(uint8_t bus, uint32_t ms, ProbeInfo *info) {
   o += "\n";
 
   if (info) {
+    // 有 ACK 但对方不发帧：对端活着、只是没开注入。不是本机故障。
+    info->peerSilent = (sent && tec1 == 0 && got == 0);
     info->frames = got;
     info->noise = noise;
     info->tecBefore = tecBefore;
@@ -546,10 +556,12 @@ String benchRun3(uint32_t seconds, uint8_t profile, BenchInfo *info) {
       b->ackProbe(t1, t2, r2, sent);
       // 只有"确实发出去了"才有判读意义。空台架（线上没有第二个节点）时
       // TEC 不涨反而说明收发器压根没把电平送出去（或没接总线），不能记成"有应答"。
+      // TEC 不涨 = 有人打了 ACK 位 = 线上确实有活着的对端（ACK 是对端收完帧才驱动的）。
+      // 之前要求"还得收到过帧"才算 ackSeen，会把「对端活着但没开注入」误判成"无应答"，
+      // 于是整机被判成空台架 —— 方向完全反了。
       bool tecMoved = (t2 != t1);
-      bool sawPeer = bi.bus[i].rx > 0;
-      bi.bus[i].ackSeen = sent && !tecMoved && sawPeer;
-      bi.bus[i].ackUnknown = sent && !tecMoved && !sawPeer;   // 发出去没人应答又没收到帧
+      bi.bus[i].ackSeen = sent && !tecMoved;
+      bi.bus[i].ackUnknown = sent && !tecMoved && bi.bus[i].rx == 0;  // 有 ACK 但对方不发帧
       bi.bus[i].tec = t2;
       bi.bus[i].rec = r2;
     }
@@ -560,9 +572,9 @@ String benchRun3(uint32_t seconds, uint8_t profile, BenchInfo *info) {
              "  BUS %s : RX+%lu TX+%lu TEC=%u REC=%u ACK=%s ID数=%lu%s\n",
              busName((uint8_t)i), (unsigned long)bi.bus[i].rx,
              (unsigned long)bi.bus[i].tx, bi.bus[i].tec, bi.bus[i].rec,
-             bi.bus[i].ackSeen ? "有应答"
-                               : (bi.bus[i].ackUnknown ? "无应答(空台架)"
-                                                       : "无应答"),
+             bi.bus[i].ackSeen
+                 ? (bi.bus[i].ackUnknown ? "有对端(不发帧)" : "有应答")
+                 : "无应答(空台架)",
              (unsigned long)bi.bus[i].ids,
              bi.bus[i].present ? "" : " [控制器未就绪]");
     o += line;
@@ -584,8 +596,13 @@ String benchRun3(uint32_t seconds, uint8_t profile, BenchInfo *info) {
   bi.crosstalk = crosstalk;
   bi.activeBuses = active;
   bi.peerFrames = inj + hitOther;
+  // "三路就绪"的判据是：三路都在位/能自环/互不串线，且**线路上确实有活物**
+  // （收到过帧，或者至少拿到过对端 ACK）。
+  // 早先要求 totalRx>0，会把「对端活着但没开注入」判成没就绪 —— 那三路其实都是好的。
+  bool anyAck = false;
+  for (int i = 0; i < 3; i++) if (bi.bus[i].ackSeen) anyAck = true;
   bi.triplePass = (active >= 3) && (loopOk == loopApplicable) &&
-                  (crosstalk == 0) && (bi.totalRx > 0);
+                  (crosstalk == 0) && (bi.totalRx > 0 || anyAck);
 
   o += "\n--- 对端回注帧（非本机发出的）---\n";
   snprintf(line, sizeof(line),
@@ -642,13 +659,23 @@ String benchRun3(uint32_t seconds, uint8_t profile, BenchInfo *info) {
                (unsigned long)bi.totalRx);
       o += line;
     } else {
-      // 回环模式下控制器不会把自己的发送回灌到 RX 队列以外的地方，
-      // 单机台架（线上没有第二个节点）收不到帧是必然的，不是故障。
-      snprintf(line, sizeof(line),
-               "  [NOTE] 全程收到 0 帧，但三路共发出 %lu 帧 —— 单机台架的正常表现\n",
-               (unsigned long)bi.totalTx);
-      o += "         （没有第二个节点，没人给你的帧做 ACK，也没人回帧）\n";
-      o += "         接上被测设备后重跑，或用 !PROBE,<bus> 做物理层判读。\n";
+      uint8_t aliveBus = 0;
+      for (int i = 0; i < 3; i++)
+        if (bi.bus[i].ackSeen) aliveBus++;
+      if (aliveBus) {
+        snprintf(line, sizeof(line),
+                 "  [INFO] 收到 0 帧，但 %u 路拿到了 ACK —— 对端活着，只是没在发帧\n",
+                 (unsigned)aliveBus);
+        o += "         即：本机发送 → 对端接收 → 对端应答 这条链是通的；\n";
+        o += "         对方不发帧通常是它自己的注入开关没开（T2CAN: NAG enabled / method=TSL9 /\n";
+        o += "         window=AP_SESSION），或它需要先看到本机灌的报文才会动。\n";
+      } else {
+        snprintf(line, sizeof(line),
+                 "  [NOTE] 全程收到 0 帧、也没有任何 ACK，共发出 %lu 帧 —— 单机台架的正常表现\n",
+                 (unsigned long)bi.totalTx);
+        o += "         （线上没有第二个节点，没人做 ACK，也没人回帧）\n";
+        o += "         接上被测设备后重跑，或用 !PROBE,<bus> 做物理层判读。\n";
+      }
     }
     if (inj > 0) {
       o += "  [PASS] 抓到对端注入帧，T2CAN/P4CAN 链路在工作\n";
@@ -656,10 +683,15 @@ String benchRun3(uint32_t seconds, uint8_t profile, BenchInfo *info) {
       o += "  [INFO] 没有对端注入帧 —— 对端未接入或未开启注入\n";
     }
 
-    if (bi.triplePass) { bi.level = "ok"; bi.verdict = "3CAN 台架就绪：三路在位、回环通、无串线、有流量"; }
+    if (bi.triplePass) {
+      bi.level = "ok";
+      bi.verdict = (bi.totalRx > 0)
+          ? "3CAN 台架就绪：三路在位、回环通、无串线、有流量"
+          : "3CAN 台架就绪：三路在位、回环通、无串线、对端在线（对端暂未发帧）";
+    }
     else if (loopOk == loopApplicable && crosstalk == 0) {
       bi.level = "warn";
-      bi.verdict = "三路基本可用，但缺少流量/对端确认（空台架常见）";
+      bi.verdict = "三路基本可用，但线上没有活物（无帧无 ACK）—— 空台架属正常，接对端后重测";
     } else {
       bi.verdict = "三路未全部验证通过，按上面 [FAIL] 项排查";
     }
@@ -1159,6 +1191,8 @@ CmdResult cmdExec(const String &rawLine) {
     doc["tecAfter"] = pi.tecAfter;
     doc["rec"] = pi.rec;
     doc["sent"] = pi.sent;
+    doc["peer_alive"] = pi.sent && pi.tecAfter == 0;
+    doc["peer_silent"] = pi.peerSilent;
     doc["bus"] = busName(bus);
     String out; serializeJson(doc, out);
     r.json = out;

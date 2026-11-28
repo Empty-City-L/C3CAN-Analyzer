@@ -210,11 +210,18 @@ MOD.STM 已置、`twai_transmit` 返回 OK，但 TX 队列推不动、RBS 恒为
    若在别路上收到 → `crosstalk` 计数增加，说明两路接到了同一条总线或收发器 CANH/CANL 并接。
 3. **流量 + 物理层**：按 profile 灌模拟帧（内部会自己喂 `simTick`，因为自检期间
    主循环被占着），统计每路 RX/TX/ID 数，再发一帧看 TEC 判 ACK。
-   - **ACK 是三分状态**：`ack=true` 有人应答；`ack_unknown=true` 帧发出去了、
-     TEC 也没涨、但线上也没收到过任何帧 —— 单机台架的必然结果，**不算通过也不算失败**。
+   - **ACK 的语义**：TEC 不涨 = 有人在这帧的 ACK 位打了显性位 = **线上有活着的对端**
+     （ACK 是对端收完整帧之后才驱动的）。
+     - `ack=true, ack_unknown=false`：有对端，且在发帧。
+     - `ack=true, ack_unknown=true`：**对端活着但没开注入**（一帧不发）。这不是故障。
+     - `ack=false`：真的没人应答 = 空台架（或对端没上电 / 波特率不符）。
+   - MCP 的 TEC/REC **只能在 CONFIG 模式清零**，否则会卡在 128 导致"假 ACK"，驱动已处理。
    - 单机台架 `total_rx` 恒为 0 属正常（没有第二个节点），报告会给 `[NOTE]` 而不是 `[FAIL]`。
 
-`triple_pass = (active_buses>=3) && (每一路"可自环的"都回环通) && crosstalk==0 && total_rx>0`。
+`triple_pass = (active_buses>=3) && (每一路"可自环的"都回环通) && crosstalk==0 && (total_rx>0 || 任一路拿到 ACK)`。
+
+**为什么接受"只有 ACK、没有帧"**：三路都在位、回环通、互不串线，且对端确实应答了，
+说明整条物理链是好的；对端不发帧是它自己的注入开关问题，不该把分析仪判成没就绪。
 
 ### 4.2 帧对象
 

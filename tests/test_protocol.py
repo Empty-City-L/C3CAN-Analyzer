@@ -388,5 +388,37 @@ class TestSelfTestHonesty(unittest.TestCase):
         self.assertIn("((rd(R_CANSTAT) & 0xE0) >> 5) == 2", read(FW / "bus_mcp.cpp"))
 
 
+class TestAckSemantics(unittest.TestCase):
+    """ACK 判读方向必须正确：TEC 不涨 = 对端活着；TEC 涨 = 空台架。反了就是灾难。"""
+
+    def setUp(self):
+        self.cmd = read(FW / "cmd.cpp")
+        self.app_h = read(FW / "app.h")
+        self.mcp = read(FW / "bus_mcp.cpp")
+
+    def test_tec_cleared_in_config_mode(self):
+        # TEC/REC 只在 CONFIG 可写；在 normal 下清零会被丢弃 -> 卡在 128 -> 误判"有 ACK"
+        self.assertIn("if (setModeRaw(4)) {", self.mcp)
+        i = self.mcp.index("if (setModeRaw(4)) {")
+        seg = self.mcp[i:i + 300]
+        self.assertIn("wr(R_TEC, 0)", seg)
+        self.assertIn("wr(R_REC, 0)", seg)
+
+    def test_ack_means_peer_alive(self):
+        self.assertIn("bi.bus[i].ackSeen = sent && !tecMoved;", self.cmd)
+
+    def test_peer_silent_is_not_failure(self):
+        self.assertIn("peerSilent", self.app_h)
+        self.assertIn("peer_silent", self.cmd)
+
+    def test_triple_pass_accepts_ack(self):
+        self.assertIn("(bi.totalRx > 0 || anyAck)", self.cmd)
+
+    def test_probe_verdict_not_misleading(self):
+        # 有 ACK 却收不到帧时，结论必须是"对端不发帧"，不能说"接收路径有问题"
+        self.assertIn("对端活着但不注入", self.cmd)
+        self.assertNotIn("接收路径有问题", self.cmd)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

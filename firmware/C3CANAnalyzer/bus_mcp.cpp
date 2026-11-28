@@ -55,12 +55,20 @@ public:
                 uint8_t &recAfter, bool &sent) override {
     bool prevOs = oneShot;
     uint8_t prevMode = mode;
-    // 关掉 one-shot 才能靠 TEC 判断有没有人 ACK
+    // TEC/REC 只在 CONFIG 模式下可写！在 normal 下 wr(R_TEC,0) 会被硬件丢弃，
+    // 计数器就卡在上一轮的值（常见是 128）。此时"探测前后 TEC 不变"会被误读成
+    // "有人 ACK" —— 实际只是清不掉而已。必须显式进 CONFIG 清零再回到工作模式。
+    if (setModeRaw(4)) {
+      wr(R_TEC, 0);
+      wr(R_REC, 0);
+      wr(R_EFLG, 0x00);
+      wr(R_CANINTF, 0x00);
+      for (uint8_t i = 0; i < 3; i++) wr(R_TXB0CTRL + i * 0x10, 0x00);
+    }
+    setModeRaw(prevMode == BUSMODE_LISTEN ? 3 : (prevMode == BUSMODE_LOOPBACK ? 2 : 0));
+    // 关掉 one-shot 才能靠 TEC 判断有没有人 ACK（OSM 也是 CANCTRL 位，需在模式切换后重设）
     oneShot = false;
     setModeRaw(prevMode == BUSMODE_LISTEN ? 3 : (prevMode == BUSMODE_LOOPBACK ? 2 : 0));
-    wr(R_TEC, 0);
-    wr(R_REC, 0);
-    wr(R_EFLG, 0x00);
     tecBefore = rd(R_TEC);
 
     uint8_t probe[8] = {0x5A, 0xA5, 0x5A, 0xA5, 0x5A, 0xA5, 0x5A, 0xA5};

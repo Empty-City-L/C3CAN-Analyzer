@@ -404,10 +404,11 @@ class ToolsPanel(ttk.Frame):
         if cmd == "!PROBE" and isinstance(obj, dict):
             # 固件返回：text / verdict / level / frames / noise / tecBefore / tecAfter / rec / sent
             lvl = (obj.get("level") or "").upper()
-            self.log("[PROBE %s] bus=%s 帧=%s 噪声=%s TEC %s->%s REC=%s sent=%s"
+            self.log("[PROBE %s] bus=%s 帧=%s 噪声=%s TEC %s->%s REC=%s sent=%s 对端=%s"
                      % (lvl, obj.get("bus", "?"), obj.get("frames"),
                         obj.get("noise"), obj.get("tecBefore"),
-                        obj.get("tecAfter"), obj.get("rec"), obj.get("sent")))
+                        obj.get("tecAfter"), obj.get("rec"), obj.get("sent"),
+                        "在线" if obj.get("peer_alive") else "无"))
             if obj.get("verdict"):
                 self.log("   判定: %s" % obj.get("verdict"))
             txt = obj.get("text")
@@ -438,11 +439,20 @@ class ToolsPanel(ttk.Frame):
                 if leak:
                     leak_txt = "  串线->" + ",".join(
                         "%s x%s" % (e.get("to"), e.get("count")) for e in leak)
-                self.log("   BUS %s %-8s 回环=%-4s rx=%-5s tx=%-5s TEC=%-3s ACK=%-4s %s"
-                         % (b.get("bus"), b.get("drv"),
-                            "通" if b.get("loopback") else "断",
+                # TWAI 没有自环能力 -> N/A，不能显示成"断"（否则一路恒红）
+                if not b.get("loop_applicable", True):
+                    loop_txt = "N/A"
+                else:
+                    loop_txt = "通" if b.get("loopback") else "断"
+                # ACK 的语义是"线上有活着的对端"，不是"对端在发帧"
+                if b.get("ack"):
+                    ack_txt = "在线未发帧" if b.get("ack_unknown") else "有"
+                else:
+                    ack_txt = "无(空台架)"
+                self.log("   BUS %s %-8s 回环=%-3s rx=%-5s tx=%-5s TEC=%-3s ACK=%-9s %s"
+                         % (b.get("bus"), b.get("drv"), loop_txt,
                             b.get("rx"), b.get("tx"), b.get("tec"),
-                            "有" if b.get("ack") else "无", leak_txt))
+                            ack_txt, leak_txt))
             txt = obj.get("text")
             if txt:
                 self.log("")
