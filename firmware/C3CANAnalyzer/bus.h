@@ -55,6 +55,8 @@ public:
   virtual void selfTestInfo(String &out) { out += "  (no selftest info)\n"; }
   // 直接量物理引脚电平（TWAI 用：悬空 RX 会被读成显性，导致"永远有 ACK"的假象）
   virtual void pinProbe(String &out) { out += "  (no pin probe for this driver)\n"; }
+  // 不切模式直接读硬件状态（TWAI 专用：队列深度/错误计数现场读数）
+  virtual void liveStatus(String &out) { out += "  (no live status for this driver)\n"; }
   // 运行期换脚（TWAI 专用）：换完立刻重装驱动并恢复原波特率
   virtual bool setPins(uint8_t tx, uint8_t rx) { (void)tx; (void)rx; return false; }
   // 上一次 ACK 探测里发送队列是否卡住（TWAI 专用：卡住时 TEC 不动，不能据此判 ACK）

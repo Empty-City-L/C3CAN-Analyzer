@@ -5,7 +5,7 @@
 #pragma once
 
 #define FW_NAME "C3CAN-Analyzer"
-#define FW_VER  "1.0.6"
+#define FW_VER  "1.0.7"
 
 // ---- 共享 SPI 总线 (MCP2515 x2) ----
 #define PIN_SCK   6
@@ -17,8 +17,10 @@
 #define PIN_INT_A  3
 
 // ---- BUS B: MCP2515 #2（可选，装第二片才用）----
+// INT 脚禁用（0xFF）：MCP2515 纯轮询不需要中断；且 GPIO4 现在是 TWAI 的 RX，
+// 不能再被 INT 的 pinMode(INPUT_PULLUP) 反复改写。
 #define PIN_CS_B   5
-#define PIN_INT_B  4
+#define PIN_INT_B  0xFF
 
 // ============================================================
 //  TOPOLOGY —— 板载 MCP2515 片数
@@ -38,8 +40,12 @@
 #endif
 
 // ---- BUS C: 原生 TWAI 控制器 (特斯拉 PARTY) ----
+// 实测定版：TX=GPIO0、RX=GPIO4（GPIO1 悬空未用）。
+// 第一颗收发器 RXD 恒低（SN65HVD230 之前的杂牌，疑似开漏无上拉/故障态），
+// 导致 TWAI 认为总线持续忙、帧永远发不出去（msgs_to_tx 卡住、TEC=0）。
+// 换 SN65HVD230 后一切正常。运行期仍可用 !PINSET,tx,rx 现场改。
 #define PIN_TWAI_TX 0
-#define PIN_TWAI_RX 1
+#define PIN_TWAI_RX 4
 
 // ---- 板载状态灯 ----
 // 本板 GPIO8 是一颗普通单色蓝色 LED（不是 WS2812）。

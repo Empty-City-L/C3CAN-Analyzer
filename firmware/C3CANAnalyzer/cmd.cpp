@@ -189,17 +189,18 @@ String probeBus(uint8_t bus, uint32_t ms, ProbeInfo *info) {
   } else if (tec1 > tecBefore) {
     verdict = "发送后 TEC 上升但未到 128 -> 无 ACK 或对端报错，多半对端未上电/波特率不符。";
     level = "warn";
+  } else if (txStuck && tec1 >= 128) {
+    // 实测分界（TX=RX 同脚自环）：TEC 会涨到 128 —— 帧其实上了总线，
+    // 只是无人 ACK 导致重传，「排不空」是重传的假象。发送链路是通的。
+    verdict = "发送链路正常（帧已上总线），但无人 ACK —— one-shot 失败导致队列重试，"
+              "『队列排不空』是重传的假象。空台架属正常，接上对端即可。";
+    level = "warn";
   } else if (txStuck) {
-    // 发送队列没排空 = 帧根本没离开控制器。此时 TEC 不动是必然的，
-    // 绝不能据此说"有人 ACK"（实测把 RX 换成悬空脚也照样不动）。
-    verdict = "发送未完成：TX 队列一直排不空 —— 帧没有真正离开控制器，"
-              "所以「有没有 ACK」这个问题本身不成立（换成悬空 RX 脚也一样，已实测）。"
-              "故障在发送侧，不在对端。排查顺序："
-              "1) 收发器 TXD 是否真的接到本路 TX 脚（GPIO0）；"
-              "2) 收发器 VCC 是否真有电（万用表量）；"
-              "3) 收发器 STB/EN/RS 使能脚电平是否符合手册；"
-              "4) !PINS 看 RX 空闲是否为本该的高(隐性)；"
-              "5) 该路 TX 脚被别的外设占用时也会这样。";
+    // 排不空且 TEC 恒 0：帧真的没离开控制器（RX 引脚持续显性时就这样）。
+    verdict = "发送未完成且 TEC 恒 0 —— 帧没有离开控制器。"
+              "典型原因：本路收发器的 RXD 输出持续为低（显性），控制器认为总线"
+              "一直被占用。用 !PINS 确认 RX 电平：若 RX 全低而空闲脚全高，"
+              "就是收发器侧问题（开漏 RXD 需上拉 / 故障保护态 / 芯片损坏），换收发器或加上拉。";
     level = "fail";
   } else if (!sent) {
     verdict = "发送缓冲提交失败 -> 通道被隔离 / listen-only / 发送队列满。";
@@ -1342,6 +1343,19 @@ CmdResult cmdExec(const String &rawLine) {
       }
       out += "\n";
     }
+    JsonDocument doc;
+    doc["text"] = out;
+    String s; serializeJson(doc, s);
+    r.json = s;
+    return r;
+  }
+
+  // ---- !CSTAT 不切模式直接读 C 路硬件状态（队列深度 / 错误计数现场读数）----
+  if (cmd == "!CSTAT") {
+    CanBus *b = gBus[2];
+    String out;
+    if (b) b->liveStatus(out);
+    else out = "bus C not registered";
     JsonDocument doc;
     doc["text"] = out;
     String s; serializeJson(doc, s);

@@ -209,6 +209,28 @@ public:
     if (wasInstalled) { begin(bitrate); setMode(BUSMODE_NORMAL); }
   }
 
+  // 轻量状态行：不动驱动、不切模式，直接读当前硬件状态（供 !CSTAT 用）
+  void liveStatus(String &out) override {
+    twai_status_info_t si;
+    if (!installed || twai_get_status_info(&si) != ESP_OK) {
+      out += "  TWAI: installed=0\n";
+      return;
+    }
+    char b[220];
+    snprintf(b, sizeof(b),
+             "  TWAI: state=%s msgs_to_tx=%lu msgs_to_rx=%lu TEC=%lu REC=%lu "
+             "tx_failed=%lu arb_lost=%lu bus_err=%lu\n",
+             si.state == TWAI_STATE_RUNNING ? "RUNNING" :
+             si.state == TWAI_STATE_STOPPED ? "STOPPED" :
+             si.state == TWAI_STATE_BUS_OFF ? "BUS_OFF" :
+             si.state == TWAI_STATE_RECOVERING ? "RECOVERING" : "?",
+             (unsigned long)si.msgs_to_tx, (unsigned long)si.msgs_to_rx,
+             (unsigned long)si.tx_error_counter, (unsigned long)si.rx_error_counter,
+             (unsigned long)si.tx_failed_count,
+             (unsigned long)si.arb_lost_count, (unsigned long)si.bus_error_count);
+    out += b;
+  }
+
   // 自检诊断：回环不通用它看控制器到底停在哪一步（状态/队列/错误计数）
   void selfTestInfo(String &out) override {
     out += "  TWAI mode=";
