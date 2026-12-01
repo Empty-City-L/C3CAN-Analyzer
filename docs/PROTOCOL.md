@@ -71,6 +71,7 @@
 | `!GW` | `<from>,<to>,<idlist|*>` | 网关转发规则 |
 | `!SIM` | `<profile>` | 车辆模拟：`off|t2can|p4can|3can`（**p4can = P4 全流程档案**，见 §6.3；3can = 三路隔离自检） |
 | `!SIMV` | `key=value,…` | 修改模拟参数（`ap,hands,torque,speed,gear,brake,light` 等，完整键表见 §6.3） |
+| `!EXP` | `[,<scene>\|reset]` | **验收判读**：不带参数出当前判定；带场景名切场景并重新计时；`reset` 只清计数（详见 §4.1.3） |
 | `!PROBE` | `<bus>[,ms]` | 物理层探测（静听 + ACK 试探 + TEC 判读） |
 | `!REG` | `[,bus]` | 原始寄存器转储（MCP2515 全部关键寄存器） |
 | `!SPITEST` | `[,bus]` | 逐位 SPI / 模式切换自检，用于排查「通信看似正常但时序全错」 |
@@ -111,6 +112,9 @@
 | GET | `/api/signals` | Tesla 信号表（解码用） |
 | GET | `/api/config` | 全部可持久化配置 |
 | GET | `/api/health` | `{"ok":true}` |
+| GET | `/api/expect` | **验收判读**当前结果（同 `!EXP`） |
+| GET | `/api/expect?scene=r79` | 切场景并重新计时后返回判定 |
+| GET | `/api/expect?reset=1` | 只清计数，场景不变 |
 
 ### 3.2 控制
 
@@ -238,6 +242,50 @@ MOD.STM 已置、`twai_transmit` 返回 OK，但 TX 队列推不动、RBS 恒为
 
 **为什么接受"只有 ACK、没有帧"**：三路都在位、回环通、互不串线，且对端确实应答了，
 说明整条物理链是好的；对端不发帧是它自己的注入开关问题，不该把分析仪判成没就绪。
+
+### 4.1.3 `/api/expect` 与 `!EXP`（验收判读）
+
+判读引擎把文档里的判据写成可执行清单，**纯被动观察，绝不发帧**。
+切换场景后重新计时；每项独立给 `PASS / FAIL / PENDING / SKIP`。
+
+```json
+{
+  "active": true,
+  "scene": "ap",
+  "desc": "AP 门控：0x399 在 CAN B(CHASSIS)，state 必须是 3..6",
+  "elapsedMs": 3000,
+  "ok": true, "pass": 5, "fail": 0, "pending": 0, "skip": 0,
+  "items": [
+    {"label":"0x399 到达","bus":"A","id":"0x399","kind":"RATE",
+     "status":"PASS","required":true,"seen":30,"txSeen":0,"measured":9,"minHz":5},
+    {"label":"AP state=3..6","bus":"A","id":"0x399","kind":"BIT",
+     "status":"PASS","required":true,"seen":30,"txSeen":0,"measured":5,
+     "want":5,"bitStart":0,"bitLen":4}
+  ]
+}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `kind` | `PRESENT` 只判存在 / `RATE` 判帧率 / `BIT` 判载荷位 / `ABSENT` 判"不该有" |
+| `status` | `PENDING` 观察不足 2 s 不下结论；`PASS`；`FAIL`；`SKIP` |
+| `measured` | RATE 给 Hz，BIT 给实测值，PRESENT 给帧数 |
+| `required` | 为 true 的项 FAIL 才把总判 `ok` 拉成 false |
+| `hint` | 仅 FAIL 项有，按 ID 给出**具体**排查方向（不是"检查配置"） |
+
+**六个场景**
+
+| 场景 | 判什么 | 对应固件消费点 |
+|---|---|---|
+| `ap` | 0x399 帧率 + AP state 3..6 + 0x118 + 0x257 | `can_runtime.h` case 921 → `handle921` |
+| `r79` | 0x3FD 到达 + mux=1 + 回发 | `r79LabObserve3fdMux1` → `r79LabTransmitOnce` |
+| `tlssc` | 0x331 到达 + d0 低6位=0x1B | `doInjectTlsscRestore` |
+| `lighting` | 0x249/0x3C2/0x3E9/0x3F5/0x145/0x39D + 0x273 出口 | `ffLightingObserve` / `ffLightingService` |
+| `blink` | 0x24A 行为位 2/3 + 0x249 出口 | `case VISUAL_DEBUG_ID` → `autoBlinkerCurrentRequestDir` |
+| `all` | 以上全部 | — |
+
+> **PASS 的含义有限**：它只说明"帧到位且载荷位对"，即这条 CAN 因果链是通的。
+> 车上功能是否真生效，还取决于车机接受度 —— 那部分台架测不了。
 
 ### 4.2 帧对象
 

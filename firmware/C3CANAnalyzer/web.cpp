@@ -262,6 +262,18 @@ static void hSim() {
   sendJson(200, statusJson());
 }
 
+// 验收判读：GET /api/expect?scene=r79 切场景并出判定；不带 scene 只读
+static void hExpect() {
+  if (server.hasArg("scene")) {
+    if (!expSelectScene(server.arg("scene"))) {
+      sendJson(400, String("{\"ok\":false,\"error\":\"unknown scene\"}"));
+      return;
+    }
+  }
+  if (server.hasArg("reset")) expResetCounters();
+  sendJson(200, expResultJson());
+}
+
 static void hProbe() {
   JsonDocument d;
   bodyJson(d);
@@ -473,7 +485,9 @@ void webBegin() {
   server.on("/api/cyclic", HTTP_POST, hCyclic);
   server.on("/api/gateway", HTTP_POST, hGateway);
   server.on("/api/sim", HTTP_POST, hSim);
-  server.on("/api/probe", HTTP_POST, hProbe);
+  server.on("/api/expect", HTTP_GET, hExpect);
+server.on("/api/expect", HTTP_POST, hExpect);
+server.on("/api/probe", HTTP_POST, hProbe);
   server.on("/api/autobaud", HTTP_POST, hAutobaud);
   server.on("/api/bench", HTTP_POST, hBench);
   server.on("/api/bench3", HTTP_POST, hBench);

@@ -62,6 +62,11 @@ void idStatFeed(const CanFrame &f, uint32_t nowMs) {
   if (f.flags & FLAG_TX) e.txCount++;
 }
 
+// 验收判读的观察入口（定义在 cmd.cpp）。放这里而不是接收泵里：
+// 模拟器发出的帧走 appSend -> recordFrame，绕开接收泵；只在接收路径挂点
+// 会让"帧到位"类判据永远 seen=0。
+extern void expObserveFrame(const CanFrame &f);
+
 void recordFrame(uint32_t bus, uint32_t id, uint8_t dlc, const uint8_t *data,
                  uint8_t flags, uint64_t t_us) {
   if (dlc > 8) dlc = 8;
@@ -74,6 +79,7 @@ void recordFrame(uint32_t bus, uint32_t id, uint8_t dlc, const uint8_t *data,
   f.flags = flags;
   if (data && !(flags & FLAG_RTR)) memcpy(f.data, data, dlc);
   else memset(f.data, 0, 8);
+  expObserveFrame(f);          // 被动观察，零发送
   gRing.push(f);
   idStatFeed(f, (uint32_t)(t_us / 1000ULL));
 }

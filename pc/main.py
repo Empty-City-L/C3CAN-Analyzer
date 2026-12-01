@@ -211,11 +211,11 @@ class App(tk.Tk):
         from ui_stats import StatsPanel
 
         self.trace = TracePanel(self.nb_left, self)
-        self.nb_left.add(self.trace, text=" 实时报文 ")
+        self.nb_left.add(self.trace, text="实时报文")
         self.signals = SignalPanel(self.nb_left, self)
-        self.nb_left.add(self.signals, text=" 信号曲线 ")
+        self.nb_left.add(self.signals, text="信号曲线")
         self.stats = StatsPanel(self.nb_left, self)
-        self.nb_left.add(self.stats, text=" 统计 / ID 汇总 ")
+        self.nb_left.add(self.stats, text="统计 / ID")
 
         right = ttk.Frame(self.paned)
         self.nb_right = ttk.Notebook(right)
@@ -230,32 +230,38 @@ class App(tk.Tk):
         from ui_sim import SimPanel
         from ui_tools import ToolsPanel
         from ui_3can import ThreeCanPanel
+        from ui_expect import ExpectPanel
 
         # 3CAN 页放在最前面：新装两路的第一站就是它
         self.three = ThreeCanPanel(self.nb_right, self)
-        self.nb_right.insert(0, self.three, text=" 3CAN ")
+        self.nb_right.insert(0, self.three, text="3CAN")
 
         self.tx = TxPanel(self.nb_right, self)
-        self.nb_right.add(self.tx, text=" 发送 ")
+        self.nb_right.add(self.tx, text="发送")
         self.gw = GatewayPanel(self.nb_right, self)
-        self.nb_right.add(self.gw, text=" 网关 ")
+        self.nb_right.add(self.gw, text="网关")
         self.sim = SimPanel(self.nb_right, self)
-        self.nb_right.add(self.sim, text=" 模拟 ")
+        self.nb_right.add(self.sim, text="模拟")
+        self.expect = ExpectPanel(self.nb_right, self)
+        self.nb_right.add(self.expect, text="验收")
         self.tools = ToolsPanel(self.nb_right, self)
-        self.nb_right.add(self.tools, text=" 工具 ")
+        self.nb_right.add(self.tools, text="工具")
         self.console = ConsolePanel(self.nb_right, self)
-        self.nb_right.add(self.console, text=" 控制台 ")
+        self.nb_right.add(self.console, text="控制台")
 
         self._build_statusbar()
         self.after(120, self._init_sash)
 
     def _init_sash(self) -> None:
-        """左右分栏初次分配：左侧（报文/曲线/统计）占 62%，右侧占 38%。"""
+        """左右分栏初次分配。
+
+        右侧现在有 7 个标签（3CAN / 解码 / 发送 / 网关 / 模拟 / 验收 / 工具 / 控制台），
+        38% 宽度下标签本身就被挤掉，"验收"页会看不见。给到 44% 后能全部展开。"""
         try:
             self.update_idletasks()
             total = self.paned.winfo_width()
             if total > 200:
-                self.paned.sashpos(0, int(total * 0.545))
+                self.paned.sashpos(0, int(total * 0.455))
         except tk.TclError:
             pass
 
@@ -516,6 +522,10 @@ class App(tk.Tk):
         self.tools.on_ack(cmd, obj)
         try:
             self.three.on_ack(cmd, obj)
+        except Exception:
+            pass
+        try:
+            self.expect.on_ack(cmd, obj)
         except Exception:
             pass
 

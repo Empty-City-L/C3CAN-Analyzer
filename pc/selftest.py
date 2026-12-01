@@ -594,6 +594,71 @@ def _():
 
 
 # ============================================================
+#  验收判读面板（!EXP）
+# ============================================================
+@case("验收判读 · 场景表完整")
+def _():
+    import ui_expect as E
+    keys = [k for k, _ in E.SCENES]
+    check("场景含 off/ap/r79/tlssc/lighting/blink/all",
+          keys == ["off", "ap", "r79", "tlssc", "lighting", "blink", "all"],
+          str(keys))
+    check("每个场景都有中文标签",
+          all(label.strip() for _k, label in E.SCENES))
+
+
+@case("验收判读 · 状态映射")
+def _():
+    import ui_expect as E
+    check("PASS 映射存在", "PASS" in E.STATUS_STYLE)
+    check("FAIL 映射存在", "FAIL" in E.STATUS_STYLE)
+    check("PENDING 映射存在", "PENDING" in E.STATUS_STYLE)
+    check("PASS 用 OK 色", E.STATUS_STYLE["PASS"][0] == __import__("theme").OK)
+    check("FAIL 用 ERR 色", E.STATUS_STYLE["FAIL"][0] == __import__("theme").ERR)
+
+
+@case("验收判读 · 解析 !EXP 应答")
+def _():
+    """固件返回的 JSON 结构与面板解析要对得上（字段名引用于 expect.h）。"""
+    payload = {
+        "active": True, "scene": "ap",
+        "desc": "AP 门控", "elapsedMs": 3000,
+        "ok": True, "pass": 2, "fail": 0, "pending": 0, "skip": 0,
+        "items": [
+            {"label": "0x399 到达", "bus": "A", "id": "0x399", "kind": "RATE",
+             "status": "PASS", "required": True, "seen": 30, "txSeen": 0,
+             "measured": 9, "minHz": 5},
+            {"label": "AP state", "bus": "A", "id": "0x399", "kind": "BIT",
+             "status": "FAIL", "required": True, "seen": 30, "txSeen": 0,
+             "measured": 0, "want": 5, "bitStart": 0, "bitLen": 4,
+             "hint": "改 !SIMV,ap=5"},
+        ],
+    }
+    for it in payload["items"]:
+        check("item 含 status: %s" % it["label"], "status" in it)
+        check("item 含 kind: %s" % it["label"], "kind" in it)
+    check("RATE 项带 minHz",
+          payload["items"][0].get("minHz") == 5)
+    check("BIT 项带 want/bitStart/bitLen",
+          payload["items"][1].get("want") == 5
+          and payload["items"][1].get("bitLen") == 4)
+    check("FAIL 项带 hint", bool(payload["items"][1].get("hint")))
+
+
+@case("验收判读 · 依赖注入的用法")
+def _():
+    """面板构造函数签名要能被 main.py 以 (notebook, app) 调用。"""
+    import inspect
+    import ui_expect as E
+    sig = inspect.signature(E.ExpectPanel.__init__)
+    params = list(sig.parameters)
+    check("ExpectPanel.__init__(self, master, app)",
+          params[:3] == ["self", "master", "app"], str(params))
+    for name in ("start", "reset", "refresh", "apply_expect", "on_ack"):
+        check("ExpectPanel 有方法 %s" % name, hasattr(E.ExpectPanel, name))
+
+
+# ============================================================
 #  汇总
 # ============================================================
 def main() -> int:

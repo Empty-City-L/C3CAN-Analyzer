@@ -171,3 +171,15 @@ String topologyText();
 String benchJson(const BenchInfo &bi, const String &text);
 // 单路控制器回环自检（!LOOP：新装一路先单独验 SPU/控制器/位时序）
 String loopbackTest(uint8_t bus, String *detail = nullptr);
+
+// ============================================================
+//  验收判读（!EXP）—— 把文档里的判据变成可执行清单
+//  定义在 expect.h；这里只暴露不依赖其内部类型的入口。
+// ============================================================
+uint8_t expSceneCount();
+const char *expSceneName(uint8_t i);
+bool expSelectScene(const String &name);   // "ap" / "r79" / "off" …
+void expResetCounters();
+String expResultJson();                    // 给 !EXP 与 /api/expect
+String expResultText();                    // 给!EXP 的人读版
+void expObserveFrame(const CanFrame &f);   // 接收路径调用

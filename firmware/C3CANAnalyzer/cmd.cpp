@@ -5,6 +5,39 @@
 #include <esp_task_wdt.h>
 #include "led.h"
 
+#include "expect.h"
+
+// ---- 验收判读：与 expect.h 的内部类型解耦，对外只暴露 String/bool ----
+uint8_t expSceneCount() { return EXP_SCENE_COUNT; }
+const char *expSceneName(uint8_t i) {
+  return (i < EXP_SCENE_COUNT) ? EXP_SCENE_NAMES[i] : "off";
+}
+
+bool expSelectScene(const String &name) {
+  String n = name;
+  n.toLowerCase();
+  n.trim();
+  for (uint8_t i = 0; i < EXP_SCENE_COUNT; i++) {
+    if (n == EXP_SCENE_NAMES[i]) {
+      gExpActive = i;
+      gExpSeeded = false;
+      expBuildScene(i);
+      return true;
+    }
+  }
+  return false;
+}
+
+void expResetCounters() {
+  gExpSeeded = false;
+  if (gExpActive != 0xFF) expBuildScene(gExpActive);
+}
+
+String expResultJson() { return expJson(); }
+String expResultText() { return expText(); }
+
+void expObserveFrame(const CanFrame &f) { expObserve(f); }
+
 // 长循环（探测/扫描/台架）里必须喂狗，否则 15s 看门狗会把设备重启
 static inline void feedWdt() {
 #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
@@ -1105,6 +1138,35 @@ CmdResult cmdExec(const String &rawLine) {
     else if (p == "3can" || p == "3") simStart(SIM_3CAN);
     else { r.ok = false; r.json = "unknown profile"; return r; }
     r.json = String("{\"ok\":true,\"profile\":\"") + simProfileName(gSim.profile) + "\"}";
+    return r;
+  }
+
+  // ---- !EXP[,scene|off|reset] 验收判读 ----
+  // 不带参数 = 出当前判定；带场景名 = 切换并重新计时；reset = 只清计数
+  if (cmd == "!EXP") {
+    if (n >= 2) {
+      String a = parts[1];
+      a.toLowerCase();
+      a.trim();
+      if (a == "reset") { expResetCounters(); }
+      else {
+        // 支持逗号列出多个场景，用 "all" 覆盖
+        if (!expSelectScene(a)) {
+          r.ok = false;
+          String names = "[";
+          for (uint8_t i = 0; i < expSceneCount(); i++) {
+            if (i) names += ",";
+            names += "\"";
+            names += expSceneName(i);
+            names += "\"";
+          }
+          names += "]";
+          r.json = String("{\"ok\":false,\"error\":\"unknown scene\",\"scenes\":") + names + "}";
+          return r;
+        }
+      }
+    }
+    r.json = expResultJson();
     return r;
   }
 

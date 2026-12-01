@@ -65,6 +65,7 @@ canvas{background:#0d1117;border:1px solid #222a33;border-radius:6px;width:100%;
   <button class="on" data-t="mon">总线监控</button>
   <button data-t="ids">ID 汇总</button>
   <button data-t="sim">报文模拟</button>
+  <button data-t="exp">验收测试</button>
   <button data-t="cyc">周期发送</button>
   <button data-t="gw">网关</button>
   <button data-t="diag">诊断</button>
@@ -175,6 +176,56 @@ canvas{background:#0d1117;border:1px solid #222a33;border-radius:6px;width:100%;
       <div class="k">C 0x257</div><div>DI_speed 车速</div>
       <div class="k">C 0x2B9 / 0x145</div><div>DAS_control / ESP_status</div>
       <div class="k">B 0x118 / 0x3E9 / 0x3F5 / 0x2E1</div><div>车身帧</div>
+    </div>
+  </div>
+</section>
+
+<!-- ========== 验收测试 ========== -->
+<section id="tab-exp">
+  <div class="card">
+    <h2>验收判读 —— 把文档里的判据变成可执行清单</h2>
+    <div class="row">
+      <label class="f">场景<select id="expScene">
+        <option value="off">未选择</option>
+        <option value="ap">AP 门控（0x399 state 3..6）</option>
+        <option value="r79">R79（0x3FD mux1 模板 + 回发）</option>
+        <option value="tlssc">TLSSC（0x331 d0 低6位=0x1B）</option>
+        <option value="lighting">灯光四项（手势 + 出口帧）</option>
+        <option value="blink">Auto Blinker（0x24A 行为位）</option>
+        <option value="all">全部</option>
+      </select></label>
+      <button class="act" id="btnExpStart">开始判读</button>
+      <button class="ghost" id="btnExpReset">重新计时</button>
+      <button class="ghost" id="btnExpRefresh">立即刷新</button>
+      <span class="pill" id="pExpVerdict">判定 <b id="hExpVerdict">-</b></span>
+      <span class="pill" id="pExpTime">已观察 <b id="hExpTime">0</b></span>
+      <label class="i" style="margin-left:auto"><input type="checkbox" id="cbExpAuto" checked> 自动刷新</label>
+    </div>
+    <div class="mut" style="margin-top:4px" id="expDesc">选一个场景后点「开始判读」：引擎被动观察总线，不发任何帧。</div>
+  </div>
+
+  <div class="card">
+    <h2>判读明细</h2>
+    <div class="log" style="height:auto;max-height:300px"><table>
+      <thead><tr>
+        <th style="width:78px">判定</th><th style="width:34px">路</th><th style="width:58px">ID</th>
+        <th style="width:64px">类型</th><th>项目</th><th style="width:120px">实测</th><th style="width:56px">必需</th>
+      </tr></thead>
+      <tbody id="tbExp"></tbody>
+    </table></div>
+    <pre id="expHint" style="margin-top:8px;display:none"></pre>
+  </div>
+
+  <div class="card">
+    <h2>一键跑完整流程（示例）</h2>
+    <div class="row">
+      <button class="ghost" id="btnExpDemo">① 开 P4CAN 模拟 + 开 AP 判读</button>
+      <button class="ghost" id="btnExpDemoLight">② 切灯光判读 + 触发爆闪</button>
+      <button class="ghost" id="btnExpDemoStop">停止模拟</button>
+    </div>
+    <div class="mut" style="margin-top:4px">
+      顺序：先把 P4 车型设成标准 3/Y 拓扑，接好三根线，再点 ①。
+      判读 PASS 表示这条因果链通了（帧到位 + 载荷位对），不代表车上功能一定生效。
     </div>
   </div>
 </section>
@@ -546,6 +597,73 @@ $('btnSimApply').onclick=function(){
   api('/api/sim',{ap:+$('pAp').value,hands:+$('pHands').value,holt:+$('pHolt').value,
                   torque:+$('pTorque').value,speed:+$('pSpeed').value,gear:+$('pGear').value}).then(poll);
 };
+/* ===== 验收判读 ===== */
+var expAuto=true, expTimer=null;
+function expStatusClass(s){return s==='PASS'?'ok':(s==='FAIL'?'bad':(s==='PENDING'?'warn':''));}
+function renderExp(d){
+  if(!d)return;
+  $('expDesc').textContent=d.desc||'—';
+  var v=d.ok?'PASS':(d.fail?'FAIL':(d.pending?'PENDING':'—'));
+  $('hExpVerdict').textContent=v;
+  $('pExpVerdict').className='pill'+(d.ok?' ': (d.fail?' bad':' warn'));
+  $('hExpTime').textContent=Math.round((d.elapsedMs||0)/1000)+' s';
+  var tb=$('tbExp'); tb.innerHTML='';
+  var hints=[];
+  for(var i=0;i<(d.items||[]).length;i++){
+    var it=d.items[i];
+    var tr=document.createElement('tr');
+    var cls=expStatusClass(it.status);
+    var meas='—';
+    if(it.kind==='RATE') meas=(it.measured||0)+' Hz / 需'+it.minHz;
+    else if(it.kind==='BIT') meas=(it.measured===undefined?'—':('实'+it.measured+' 期'+it.want));
+    else meas=(it.seen||0)+' 帧';
+    tr.innerHTML='<td class="'+cls+'">'+it.status+'</td><td>'+it.bus+'</td><td>'+it.id+
+      '</td><td class="mut">'+it.kind+'</td><td>'+it.label+'</td><td class="mut">'+meas+
+      '</td><td class="mut">'+(it.required?'是':'可选')+'</td>';
+    tb.appendChild(tr);
+    if(it.status==='FAIL'&&it.hint) hints.push('['+it.bus+' '+it.id+' '+it.label+'] '+it.hint);
+  }
+  var hp=$('expHint');
+  if(hints.length){hp.style.display='block';hp.textContent='修复方向：\n'+hints.join('\n');}
+  else hp.style.display='none';
+}
+function fetchExp(){
+  api('/api/expect').then(renderExp).catch(function(){});
+}
+$('btnExpStart').onclick=function(){
+  var sc=$('expScene').value;
+  api('/api/expect?scene='+encodeURIComponent(sc)).then(function(d){
+    renderExp(d);
+    if(expAuto&&!expTimer) expTimer=setInterval(fetchExp,1000);
+  });
+};
+$('btnExpReset').onclick=function(){
+  api('/api/expect?reset=1').then(renderExp);
+};
+$('btnExpRefresh').onclick=fetchExp;
+$('cbExpAuto').onchange=function(){
+  expAuto=this.checked;
+  if(!expAuto&&expTimer){clearInterval(expTimer);expTimer=null;}
+  else if(expAuto&&!expTimer) expTimer=setInterval(fetchExp,1000);
+};
+$('btnExpDemo').onclick=function(){
+  api('/api/sim',{profile:'p4can',ap:5,speed:60,gear:4}).then(function(){
+    return api('/api/expect?scene=ap');
+  }).then(function(d){
+    renderExp(d);
+    if(expAuto&&!expTimer) expTimer=setInterval(fetchExp,1000);
+    poll();
+  });
+};
+$('btnExpDemoLight').onclick=function(){
+  api('/api/expect?scene=lighting').then(function(d){
+    renderExp(d);
+    if(expAuto&&!expTimer) expTimer=setInterval(fetchExp,1000);
+    return api('/api/sim',{light:'strobe'});
+  }).then(poll);
+};
+$('btnExpDemoStop').onclick=function(){api('/api/sim',{profile:'off'}).then(poll);};
+
 $('btnCyAdd').onclick=function(){
   var arr=$('cyData').value.trim().split(/[\s,:]+/).map(function(x){return parseInt(x,16)||0;});
   api('/api/cyclic',{act:'add',bus:$('cyBus').value,id:parseInt($('cyId').value,16)||0,

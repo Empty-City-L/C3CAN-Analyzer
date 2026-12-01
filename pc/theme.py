@@ -83,8 +83,10 @@ def apply_theme(root: tk.Misc) -> ttk.Style:
     style.map("TScale", background=[("active", BG)])
 
     style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(4, 4, 4, 0))
+    # padding 收窄：右侧有 8 个标签，10px 横padding 在 950px 宽度下会把
+    # 最后两个标签挤出可视区（tkinter 的 Notebook 不换行也不滚动）。
     style.configure("TNotebook.Tab", background=BG_PANEL, foreground=FG_DIM,
-                    padding=(10, 4), borderwidth=0)
+                    padding=(6, 4), borderwidth=0)
     style.map("TNotebook.Tab",
               background=[("selected", BG_ALT), ("active", HIT)],
               foreground=[("selected", ACCENT), ("active", FG)])

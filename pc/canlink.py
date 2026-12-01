@@ -1141,6 +1141,14 @@ class HttpApi:
     def sim(self, **kw: Any) -> Any:
         return self._req("/api/sim", kw)
 
+    def expect(self, scene: Optional[str] = None, reset: bool = False) -> Any:
+        q = []
+        if scene:
+            q.append("scene=" + scene)
+        if reset:
+            q.append("reset=1")
+        return self._req("/api/expect" + (("?" + "&".join(q)) if q else ""))
+
     def probe(self, bus: str, ms: int = 2500) -> Any:
         return self._req("/api/probe", {"bus": bus, "ms": ms})
 
