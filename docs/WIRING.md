@@ -12,7 +12,7 @@
 | MCP #2 CS | 5 | BUS B |
 | MCP #2 INT | 4 | 可选 |
 | TWAI TX | 0 | 接收发器 TXD |
-| TWAI RX | 1 | 接收发器 RXD |
+| TWAI RX | 4 | 接收发器 RXD（与 `cfg.h` 一致；GPIO1 未使用） |
 | LED | 8 | 板载单色蓝灯，低电平点亮（不是 WS2812） |
 
 **3CAN 接法**：GPIO10 = BUS A 的 CS，GPIO5 = BUS B 的 CS，两片共享 SCK/MISO/MOSI。

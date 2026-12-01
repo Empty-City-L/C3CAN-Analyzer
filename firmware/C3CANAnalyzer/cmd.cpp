@@ -1124,8 +1124,29 @@ CmdResult cmdExec(const String &rawLine) {
       else if (k == "speed"){ gSim.speedRaw = (uint16_t)v.toInt(); changed++; }
       else if (k == "gear") { gSim.gear = (uint8_t)v.toInt(); changed++; }
       else if (k == "accel"){ gSim.accelPedal = v.toFloat(); changed++; }
+      // ---- P4CAN 全流程档案的额外维度 ----
+      else if (k == "brake") { gSim.brake = (v.toInt() != 0); changed++; }
+      else if (k == "hard")  { gSim.brakeHard = (v.toInt() != 0); changed++; }
+      else if (k == "alc")   { gSim.alcState = (uint8_t)v.toInt(); changed++; }
+      else if (k == "behav") { gSim.behavior24A = (uint8_t)v.toInt(); changed++; }
+      else if (k == "stalk") { gSim.stalkDir = (uint8_t)v.toInt(); changed++; }
+      else if (k == "eap")   { gSim.eapByte0 = (uint8_t)strtoul(v.c_str(), nullptr, 16); changed++; }
+      else if (k == "beam")  { gSim.highBeamLit = (v.toInt() != 0); changed++; }
+      else if (k == "mux")   { gSim.mux3FD = (uint8_t)v.toInt(); changed++; }
+      else if (k == "light") {
+        String lv = v; lv.toLowerCase();
+        if (lv == "strobe" || lv == "1")            gSim.lighting = SIM_LIGHT_STROBE;
+        else if (lv == "strobe-stop" || lv == "2")  gSim.lighting = SIM_LIGHT_STROBE_STOP;
+        else if (lv == "fog" || lv == "3")          gSim.lighting = SIM_LIGHT_FOG;
+        else if (lv == "apbeam" || lv == "4")       gSim.lighting = SIM_LIGHT_APBEAM;
+        else                                        gSim.lighting = SIM_LIGHT_OFF;
+        gSim.lightMs = 0; gSim.lightPhase = 0;    // 重新计时起点
+        changed++;
+      }
     }
-    r.json = String("{\"ok\":true,\"changed\":") + changed + "}";
+    r.json = String("{\"ok\":true,\"changed\":") + changed +
+             ",\"light\":\"" + simLightName(gSim.lighting) + "\"" +
+             ",\"stalk\":" + gSim.stalkDir + "}";
     return r;
   }
 

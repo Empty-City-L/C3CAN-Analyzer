@@ -69,8 +69,8 @@
 | `!LED` | `[,off\|status\|heartbeat]` | 板载 WS2812 状态灯：关闭 / 状态色 / 纯心跳 |
 | `!CYCLIC` | `add|del|clr|on|off|list` … | 周期发送表 |
 | `!GW` | `<from>,<to>,<idlist|*>` | 网关转发规则 |
-| `!SIM` | `<profile>` | 车辆模拟：`off|t2can|p4can|3can`（3can = 三路同时打帧） |
-| `!SIMV` | `key=value,…` | 修改模拟参数：`ap,hands,torque,speed,gear` |
+| `!SIM` | `<profile>` | 车辆模拟：`off|t2can|p4can|3can`（**p4can = P4 全流程档案**，见 §6.3；3can = 三路隔离自检） |
+| `!SIMV` | `key=value,…` | 修改模拟参数（`ap,hands,torque,speed,gear,brake,light` 等，完整键表见 §6.3） |
 | `!PROBE` | `<bus>[,ms]` | 物理层探测（静听 + ACK 试探 + TEC 判读） |
 | `!REG` | `[,bus]` | 原始寄存器转储（MCP2515 全部关键寄存器） |
 | `!SPITEST` | `[,bus]` | 逐位 SPI / 模式切换自检，用于排查「通信看似正常但时序全错」 |
@@ -290,7 +290,7 @@ MOD.STM 已置、`twai_transmit` 返回 OK，但 TX 队列推不动、RBS 恒为
 ```
 分析仪 BUS A  板载 MCP2515 (CS=10) ─── CHASSIS（0x399 / 0x39B / 0x389 / 0x370）
 分析仪 BUS B  新购 MCP2515 (CS=5)  ─── BODY / VEH（0x118 / 0x3E9 / 0x3F5 / 0x2E1 / 0x145）
-分析仪 BUS C  原生 TWAI (TX=0 RX=1) + 外接收发器 ─── PARTY（0x370 / 0x257 / 0x2B9 / 0x145）
+分析仪 BUS C  原生 TWAI (TX=0 RX=4) + 外接收发器 ─── PARTY（0x370 / 0x257 / 0x2B9 / 0x145）
 ```
 
 三条线**必须是三条独立的双绞线**。若两路接到同一条线，`!BENCH` 的隔离阶段会立刻报
@@ -307,6 +307,76 @@ MOD.STM 已置、`twai_transmit` 返回 OK，但 TX 队列推不动、RBS 恒为
 - BUS A 注入 `0x399`（AP 门）+ `0x39B`（TSL9 源），T2CAN 应回注 `0x39B` / `0x293` / `0x334`。
 - BUS C 注入 `0x370`（EPAS3P，handsOnLevel 变化）+ `0x257`（车速），用于扭矩 nag 路径。
 - 判据：`@CAN` 流中出现 flags&4==0（接收）且 ID ∈ {0x39B,0x293,0x334,0x249,0x3FD} 即视为对端注入生效。
+
+### 6.3 对 P4CAN（三路固件）的全流程台架 —— `!SIM,p4can`
+
+P4 固件（P4can-unlock-more）功能多于 T2CAN：**R79 注入、TLSSC 免重启、Auto Blinker、
+灯光四项**都依赖各自的输入帧。C3 用 `!SIM,p4can` 一次把这些观测点全部喂满。
+
+**接线（角色与 3CAN 完全相同，只是内容不同）**
+
+```
+分析仪 BUS A (MCP2515, CS=10) ──── P4 CAN 2 = CHASSIS
+分析仪 BUS B (MCP2515, CS=5)  ──── P4 CAN 1 = BODY
+分析仪 BUS C (TWAI, TX=0 RX=4) ──── P4 CAN 3 = PARTY
+```
+
+**P4 侧的车型配置必须是标准 3/Y 拓扑**（Model 3 Legacy / Highland / Model Y Legacy / Juniper，
+拓扑选 `BODY + CHASSIS + PARTY`）。选 **Model Y L 会让 0x399 改走 PARTY**，此时
+CAN 2 上的 0x399 不再被采纳，AP 门控永远停在「state unknown」——
+这不是接线问题，是 `p4_can.h` 的路由表。
+
+**`!SIM,p4can` 发出的帧（19 个 ID，三路各 10 拍一轮，每拍每路 1 帧）**
+
+| 总线 | 帧 → 消费它的 P4 功能 |
+|---|---|
+| BUS A → CHASSIS | `0x399` AP 门控 / ALC · `0x24A` Auto Blinker · `0x3FD` R79 模板 + TLSSC · `0x331` TLSSC 恢复源 · `0x145`/ `0x39D` 刹车双路 · `0x118` 挡位 · `0x389` 限速 · `0x3F8` SPR |
+| BUS B → BODY | `0x249` 爆闪 / AP 远光手势 · `0x3C2` 后雾灯手势 · `0x3E9` 动态刹车 / AP 远光模板 · `0x273` 后雾灯执行 · `0x3F5` / `0x3F6` 远光反馈 |
+| BUS C → PARTY | `0x370` EPAS 扭矩 / 握持 · `0x257` 车速 · `0x2B9` DAS_control · `0x145` ESP |
+
+> **每拍每路只发 1 帧是硬约束**。MCP2515 只有 3 个 TXB，同一 tick 连塞 6 帧会触发驱动的
+> 强制回收（`wr(TXBCTRL,0x03)` 中止在发的帧），夹在中间那帧被静默丢掉 ——
+> 表现就是「某个 ID 永远上不了总线」。改这一节前先看 `sim.cpp` 的相位表注释。
+
+**`!SIMV` 的全部键**
+
+| 键 | 取值 | 作用 |
+|---|---|---|
+| `ap` | 0..15 | DAS_autopilotState（3/4 = Autosteer，5/6 = NOA） |
+| `hands` | 0..15 | DAS_autopilotHandsOnState |
+| `holt` | 0..3 | EPAS handsOnLevel |
+| `torque` | 0..4095 | 扭矩 raw（2050 = 0 Nm，LSB 0.01 Nm） |
+| `speed` | 0..511 | 车速 km/h（写进 0x257 的 bit12..23） |
+| `gear` | 1/2/3/4 | P / R / N / D |
+| `accel` | 0..100 | 油门百分比 |
+| `brake` | 0/1 | 刹车（0x145 d3 bit6 + 0x39D d2 bit1） |
+| `hard` | 0/1 | 深踩（0x145 d5≥38 / 0x39D d3≥81） |
+| `alc` | 0..31 | DAS_autoLaneChangeState（6=LEFT 7=RIGHT 8=READY） |
+| `behav` | 0/2/3 | 0x24A DAS_behaviorType（2=LEFT 3=RIGHT） |
+| `stalk` | 0/1/2 | 0x249 拨杆（0 IDLE / 1 PULL / 2 PUSH） |
+| `eap` | 十六进制 | 0x331 byte0（低 6 位 ≠ 0x1B 才看得出 TLSSC 补丁） |
+| `beam` | 0/1 | 远光灯反馈（0x3F5 / 0x3F6 一起翻） |
+| `mux` | 0/1/2 | 强制 0x3FD 的 MUX 值（默认自动轮转） |
+| `light` | `strobe`/`strobe-stop`/`fog`/`apbeam` | 触发一次灯光手势序列，跑完自动复位 |
+
+**灯光手势（`light=`）的时序**
+
+| 手势 | 做了什么 | P4 侧判据 |
+|---|---|---|
+| `strobe` | 0x249 走 3 轮 PULL/IDLE，每格 400 ms | 40 ms 去抖 + 3 s 窗口 + 三次 PULL 起爆 |
+| `strobe-stop` | 单次 PULL | 运行中再拉一次即停（600 ms 保护期后） |
+| `fog` | 0x3C2 按住右滚轮 + 左滚轮下滚，保持 300 ms | 瞬时电平，松手即停 |
+| `apbeam` | 0x249 PUSH 200 ms | 上升沿切换 AP 强制远光 |
+
+**验收一条命令起手**
+
+```
+!SIM,p4can
+!SIMV,ap=5,speed=60,gear=4
+```
+
+P4 网页应同时看到：AP 点亮（NOA）、R79 从 `WAIT TEMPLATE` 变 `ACTIVE`、三路 traffic 全 LIVE。
+再按需 `!SIMV,light=strobe` / `!SIMV,brake=1,hard=1` 逐项触发。
 
 ---
 

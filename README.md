@@ -64,7 +64,7 @@ ESP32-C3 三路 CAN **协议分析仪**，专门针对**特斯拉**总线调试�
 | **MCP #2 CS** | 5 | BUS B |
 | MCP #2 INT | 4 | |
 | **TWAI TX** | 0 | 需外接收发器（TJA1050/TJA1051） |
-| **TWAI RX** | 1 | |
+| **TWAI RX** | 4 | 与 `cfg.h` 的 `PIN_TWAI_RX` 一致；GPIO1 未使用 |
 | LED | 8 | 板载单色蓝灯，**低电平点亮** |
 
 ### 2.3 关键硬件事实（沿用同批 CAN 工程结论）
@@ -115,6 +115,23 @@ ESP32-C3 三路 CAN **协议分析仪**，专门针对**特斯拉**总线调试�
 > **3CAN 台架连法**：分析仪 BUS A（板载 MCP）↔ T2CAN CAN A；
 > BUS B（新模块 MCP）↔ T2CAN CAN B 或真车 BODY；BUS C（TWAI + 收发器）↔ PARTY。
 > 三条线各自独立、各自 60Ω 终端、单点共地。
+
+### 2.6 对 P4CAN 全流程台架
+
+同一套三根线，换个档案就能跑 P4 固件的全部功能（R79 / TLSSC / 灯光四项）：
+
+```powershell
+# 串口 921600
+!SIM,p4can
+!SIMV,ap=5,speed=60,gear=4
+```
+
+一次喂满 19 个 ID，三路各 10 拍一轮、每拍每路 1 帧。详细帧表、`!SIMV` 全部键、
+灯光手势时序见 [`docs/PROTOCOL.md` §6.3](PROTOCOL.md)。
+
+> **P4 侧车型必须选标准 3/Y 拓扑**（BODY + CHASSIS + PARTY）。
+> 选 Model Y L 会把 0x399 改走 PARTY，CAN 2 上的 AP 帧不再被采纳，
+> 页面永远停在「AP · state unknown」—— 这不是接线问题。
 
 ---
 

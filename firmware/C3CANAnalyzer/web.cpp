@@ -240,6 +240,25 @@ static void hSim() {
   if (d["torque"].is<int>()) gSim.torqueRaw = (uint16_t)d["torque"].as<int>();
   if (d["speed"].is<int>()) gSim.speedRaw = (uint16_t)d["speed"].as<int>();
   if (d["gear"].is<int>()) gSim.gear = (uint8_t)d["gear"].as<int>();
+  // ---- P4CAN 全流程档案的额外维度 ----
+  if (d["brake"].is<int>()) gSim.brake = d["brake"].as<int>() != 0;
+  if (d["hard"].is<int>()) gSim.brakeHard = d["hard"].as<int>() != 0;
+  if (d["alc"].is<int>()) gSim.alcState = (uint8_t)d["alc"].as<int>();
+  if (d["behav"].is<int>()) gSim.behavior24A = (uint8_t)d["behav"].as<int>();
+  if (d["stalk"].is<int>()) gSim.stalkDir = (uint8_t)d["stalk"].as<int>();
+  if (d["eap"].is<int>()) gSim.eapByte0 = (uint8_t)d["eap"].as<int>();
+  if (d["beam"].is<int>()) gSim.highBeamLit = d["beam"].as<int>() != 0;
+  if (d["mux"].is<int>()) gSim.mux3FD = (uint8_t)d["mux"].as<int>();
+  if (d["light"].is<const char *>()) {
+    String lv = d["light"].as<const char *>();
+    lv.toLowerCase();
+    if (lv == "strobe")           gSim.lighting = SIM_LIGHT_STROBE;
+    else if (lv == "strobe-stop") gSim.lighting = SIM_LIGHT_STROBE_STOP;
+    else if (lv == "fog")         gSim.lighting = SIM_LIGHT_FOG;
+    else if (lv == "apbeam")      gSim.lighting = SIM_LIGHT_APBEAM;
+    else                          gSim.lighting = SIM_LIGHT_OFF;
+    gSim.lightMs = 0; gSim.lightPhase = 0;
+  }
   sendJson(200, statusJson());
 }
 

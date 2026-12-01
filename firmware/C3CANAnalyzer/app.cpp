@@ -132,6 +132,17 @@ String statusJson() {
   s["speed"] = gSim.speedRaw;
   s["gear"] = gSim.gear;
   s["handsOnLevel"] = gSim.handsOnLevel;
+  // ---- P4CAN 全流程档案的额外维度（其余档案恒为默认值）----
+  s["brake"] = gSim.brake;
+  s["brakeHard"] = gSim.brakeHard;
+  s["alc"] = gSim.alcState;
+  s["behavior24A"] = gSim.behavior24A;
+  s["stalk"] = gSim.stalkDir;
+  s["eap0"] = gSim.eapByte0;
+  s["beamLit"] = gSim.highBeamLit;
+  s["mux3FD"] = gSim.mux3FD;
+  s["light"] = simLightName(gSim.lighting);
+  s["lightPhase"] = gSim.lightPhase;
 
   JsonArray gw = doc["gw"].to<JsonArray>();
   for (int i = 0; i < MAX_GATES; i++) {
